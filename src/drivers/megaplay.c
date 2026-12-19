@@ -9,7 +9,7 @@
 	Moved here from drivers/segac2.c, as in current MAME (megaplay.cpp);
 	the Mega Drive part (68000, sound Z80, I/O, interrupts) is shared with
 	the other Mega Drive based boards (machine/megadriv.c), the VDP is in
-	vidhrdw/segavdp.c and the video glue in vidhrdw/segac2_vidhrdw.c.
+	vidhrdw/315_5313.c.
 
 	Set names as in current MAME (mp_twc is now mp_twcup).
 
@@ -49,25 +49,31 @@ extern UINT8 *segae_vdp_regs[];		/* pointer to vdp's registers */
 
 static UINT8 hintcount;			/* line interrupt counter, decreased each scanline */
 
+#define MP_SCREEN_LINES				262
+#define TBORDER_START				(3 + 13)
+#define NTSC_192_TBORDER_HEIGHT		0x1b
+#define NTSC_224_TBORDER_HEIGHT		0x0b
+#define MP_MD_VBLANK_VPOS			(TBORDER_START + NTSC_224_TBORDER_HEIGHT + 224)
+#define MP_BIOS_ACTIVE_VPOS			(TBORDER_START + NTSC_192_TBORDER_HEIGHT)
+
 static INTERRUPT_GEN( megaplay_bios_irq )
 {
 	int sline;
-	/* the 262 calls start at the Mega Drive VBLANK (line 224); the BIOS
-	   VDP shares the screen and raises its V-INT (its line 193) about
-	   12 lines later, as in current MAME. Counting from the VBLANK put it
-	   ~80 lines early, and the BIOS/game handshake on port C could miss. */
-	sline = (261 - cpu_getiloops() + 181) % 262;
+	/* the 262 calls start at the screen VBLANK, where the Mega Drive VDP
+	   starts its line 0; the BIOS VDP shares the screen, laid out as in
+	   current MAME, and raises its V-INT on its line 193 */
+	sline = (MP_SCREEN_LINES - 1 - cpu_getiloops() + MP_MD_VBLANK_VPOS - MP_BIOS_ACTIVE_VPOS) % MP_SCREEN_LINES;
 
 	if (sline ==0) {
 		hintcount = segae_vdp_regs[0][10];
 	}
 
+	if (sline == 193)
+		vintpending = 1;
+
 	if (sline <= 192) {
 
 /*		if (sline != 192) segae_drawscanline(sline,1,1);*/
-
-		if (sline == 192)
-			vintpending = 1;
 
 		if (hintcount == 0) {
 			hintcount = segae_vdp_regs[0][10];
@@ -115,64 +121,16 @@ static WRITE16_HANDLER ( megaplay_68k_to_z80_w )
 	offset *= 2;
 	offset &= 0x7fff;
 
-	/* Shared Ram */
-	if ((offset >= 0x0000) && (offset <= 0x1fff))
-	{
-		offset &=0x1fff;
-
-	if (ACCESSING_LSB) genesis_z80_ram[offset+1] = data & 0xff;
-	if (ACCESSING_MSB) genesis_z80_ram[offset] = (data >> 8) & 0xff;
-	}
-
 	if ((offset >= 0x2000) && (offset <= 0x3fff))
 	{
 		offset &=0x1fff;
 
 	if (ACCESSING_LSB) ic36_ram[offset+1] = data & 0xff;
 	if (ACCESSING_MSB) ic36_ram[offset] = (data >> 8) & 0xff;
+		return;
 	}
 
-
-	/* YM2610 */
-	if ((offset >= 0x4000) && (offset <= 0x5fff))
-	{
-		switch (offset & 3)
-		{
-		case 0:
-			if (ACCESSING_MSB)	YM2612_control_port_0_A_w	(0,	(data >> 8) & 0xff);
-			else 				YM2612_data_port_0_A_w		(0,	(data >> 0) & 0xff);
-			break;
-		case 2:
-			if (ACCESSING_MSB)	YM2612_control_port_0_B_w	(0,	(data >> 8) & 0xff);
-			else 				YM2612_data_port_0_B_w		(0,	(data >> 0) & 0xff);
-			break;
-		}
-	}
-
-	/* Bank Register */
-	if ((offset >= 0x6000) && (offset <= 0x60ff))
-	{
-
-	}
-
-	/* Unused / Illegal */
-	if ((offset >= 0x6100) && (offset <= 0x7eff))
-	{
-		/* nothing */
-	}
-
-	/* VDP */
-	if ((offset >= 0x7f00) && (offset <= 0x7fff))
-	{
-		offset &= 0x1f;
-
-		if ( (offset >= 0x10) && (offset <=0x17) )
-		{
-			if (ACCESSING_LSB) SN76496_0_w(0, data & 0xff);
-			if (ACCESSING_MSB) SN76496_0_w(0, (data >>8) & 0xff);
-		}
-
-	}
+	genesis_68k_to_z80_w(offset >> 1, data, mem_mask);
 }
 
 static READ16_HANDLER ( megaplay_68k_to_z80_r )
@@ -180,58 +138,13 @@ static READ16_HANDLER ( megaplay_68k_to_z80_r )
 	offset *= 2;
 	offset &= 0x7fff;
 
-	/* Shared Ram */
-	if ((offset >= 0x0000) && (offset <= 0x1fff))
-	{
-		offset &=0x1fff;
-/*		log_cb(RETRO_LOG_DEBUG, LOGPRE "soundram_r returning %x\n",(gen_z80_shared[offset] << 8) + gen_z80_shared[offset+1]); */
-		return (genesis_z80_ram[offset] << 8) + genesis_z80_ram[offset+1];
-	}
-
 	if ((offset >= 0x2000) && (offset <= 0x3fff))
 	{
 		offset &=0x1fff;
-/*		if(offset == 0) */
-/*			return (readinputport(8) << 8) ^ 0xff00; */
 		return (ic36_ram[offset] << 8) + ic36_ram[offset+1];
 	}
 
-
-	/* YM2610 */
-	if ((offset >= 0x4000) && (offset <= 0x5fff))
-	{
-		switch (offset & 3)
-		{
-		case 0:
-			if (ACCESSING_MSB)	 return YM2612_status_port_0_A_r(0) << 8;
-			else 				 return YM2612_read_port_0_r(0);
-			break;
-		case 2:
-			if (ACCESSING_MSB)	return YM2612_status_port_0_B_r(0) << 8;
-			else 				return 0;
-			break;
-		}
-	}
-
-	/* Bank Register */
-	if ((offset >= 0x6000) && (offset <= 0x60ff))
-	{
-
-	}
-
-	/* Unused / Illegal */
-	if ((offset >= 0x6100) && (offset <= 0x7eff))
-	{
-		/* nothing */
-	}
-
-	/* VDP */
-	if ((offset >= 0x7f00) && (offset <= 0x7fff))
-	{
-
-	}
-
-	return 0x0000;
+	return genesis_68k_to_z80_r(offset >> 1, mem_mask);
 }
 
 READ16_HANDLER ( megaplay_genesis_io_r )
@@ -404,7 +317,10 @@ static READ8_HANDLER( megaplay_bios_6404_r )
 static WRITE8_HANDLER( megaplay_bios_6404_w )
 {
 	if(((bios_6404 & 0x0c) == 0x00) && ((data & 0x0c) == 0x0c))
+	{
 		cpunum_set_input_line(0, INPUT_LINE_RESET, PULSE_LINE);
+		genesis_io_ram[3] &= 0xf8;
+	}
 	bios_6404 = data;
 
 /*	log_cb(RETRO_LOG_DEBUG, LOGPRE "BIOS: 0x6404 write: 0x%02x\n",data); */
@@ -466,8 +382,8 @@ static ADDRESS_MAP_START( megaplay_genesis_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(megaplay_genesis_io_r, genesis_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(megaplay_68k_to_z80_r, megaplay_68k_to_z80_w) AM_BASE(&ic36_ram)	/* ok.?? */
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)				/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)				/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)				/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)				/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
 	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
@@ -477,9 +393,7 @@ static ADDRESS_MAP_START( megaplay_z80_map, ADDRESS_SPACE_PROGRAM, 8 )
 	AM_RANGE(0x0000, 0x1fff) AM_READWRITE(MRA8_BANK1, MWA8_BANK1) AM_BASE(&genesis_z80_ram)
 	AM_RANGE(0x2000, 0x3fff) AM_READWRITE(MRA8_BANK2, MWA8_BANK2)
 	AM_RANGE(0x4000, 0x7fff) AM_READWRITE(genesis_z80_r, genesis_z80_w)
-	AM_RANGE(0x8000, 0xffff) AM_READ(genesis_z80_bank_r)
- /*	{ 0x8000, 0xffff, genesis_z80_bank_w }, */
-	AM_RANGE(0x8000, 0xffff) AM_WRITE(MWA8_RAM)
+	AM_RANGE(0x8000, 0xffff) AM_READWRITE(genesis_z80_bank_r, genesis_z80_bank_w)
 ADDRESS_MAP_END
 
 static ADDRESS_MAP_START( megaplay_bios_map, ADDRESS_SPACE_PROGRAM, 8 )
@@ -527,7 +441,6 @@ static MACHINE_INIT( megaplay )
 	memory_set_bankptr(3, &genesis_68k_ram[0]);
 
 	machine_init_genesis();
-	genesis_enable_iack();
 
 	/* save states (repeated registrations are ignored) */
 	megaplay_state_register();
@@ -879,39 +792,44 @@ INPUT_PORTS_END
 	Machine drivers
 ******************************************************************************/
 
+/* in vidhrdw/segasyse_vidhrdw.c */
+int start_megatech_video_normal(void);
+void update_megaplay_video_normal(struct mame_bitmap *bitmap, const struct rectangle *cliprect );
+
+static VIDEO_START( megaplay )
+{
+	if (megadriv_vdp_start(0, 1))
+		return 1;
+
+	return start_megatech_video_normal();
+}
+
+/* megaplay, draws either Genesis or SMS (single screen display) */
+static VIDEO_UPDATE( megaplay )
+{
+	video_update_megadriv(bitmap, cliprect);
+	update_megaplay_video_normal(bitmap, cliprect);
+}
+
 static MACHINE_DRIVER_START( megaplay )
 
 	/* basic machine hardware */
-	MDRV_CPU_ADD_TAG("main", M68000, 53693100 / 7)
+	MDRV_IMPORT_FROM( genesis_base )
+	MDRV_CPU_MODIFY("main")
 	MDRV_CPU_PROGRAM_MAP(megaplay_genesis_map, 0)
-	MDRV_CPU_VBLANK_INT(genesis_vblank_interrupt,1)
 
-	MDRV_CPU_ADD_TAG("sound", Z80, 53693100 / 15)
+	MDRV_CPU_MODIFY("sound")
 	MDRV_CPU_PROGRAM_MAP(megaplay_z80_map, 0)
-	MDRV_CPU_VBLANK_INT(irq0_line_hold, 1) /* from vdp at scanline 0xe0 */
-
-	MDRV_FRAMES_PER_SECOND(60)
-	MDRV_VBLANK_DURATION((int)(((262. - 224.) / 262.) * 1000000. / 60.))
-
-	MDRV_INTERLEAVE(100)
 
 	/* video hardware */
-	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_HAS_SHADOWS | VIDEO_HAS_HIGHLIGHTS)
-	MDRV_SCREEN_SIZE(320,224)
-	MDRV_VISIBLE_AREA(0, 319, 0, 223)
 	MDRV_PALETTE_LENGTH(2048+32) /* +32 for megaplay bios vdp part */
 
-	/* sound hardware */
-	MDRV_SOUND_ADD(YM2612, gen_ym3438_intf )
-
-/*	MDRV_CPU_PROGRAM_MAP(megaplay_genesis_readmem, genesis_writemem) */
-
 	MDRV_VIDEO_START(megaplay)
-	MDRV_VIDEO_EOF(segac2)	/* VBLANK tracking: without it there are no mid-screen partial updates */
 	MDRV_VIDEO_UPDATE(megaplay)
 	MDRV_MACHINE_INIT(megaplay)
+	MDRV_INTERLEAVE(100)
 
-	MDRV_CPU_ADD_TAG("megaplay_bios", Z80, 53693100 / 15) /* ?? */
+	MDRV_CPU_ADD_TAG("megaplay_bios", Z80, MD_MASTER_CLOCK / 15) /* ?? */
 	MDRV_CPU_PROGRAM_MAP(megaplay_bios_map, 0)
 	MDRV_CPU_IO_MAP(megaplay_bios_portmap, 0)
 	MDRV_SOUND_ADD(SN76496, megatech_sn76489_intf)
@@ -942,8 +860,8 @@ MACHINE_DRIVER_END
 /* MegaPlay Games - Modified Genesis games */
 
 SYSTEM_BIOS_START( megaplay )
-	SYSTEM_BIOS_ADD( 0, "ver1",       "Megaplay Bios (Ver. 1)" )
-	SYSTEM_BIOS_ADD( 1, "ver2",       "Megaplay Bios (Ver. 2)" ) /* this one doesn't boot .. is it ok?*/
+	SYSTEM_BIOS_ADD( 0, "ver1",       "Mega Play BIOS (Ver. 1)" )
+	SYSTEM_BIOS_ADD( 1, "ver2",       "Mega Play BIOS (Ver. 2)" )
 SYSTEM_BIOS_END
 
 #define ROM_LOAD_BIOS(bios,name,offset,length,hash) \
@@ -1178,17 +1096,17 @@ static DRIVER_INIT (megaplay)
 
 }
 
-/* -- */ GAMEBX(1993, megaplay, 0,        megaplay, megaplay, megaplay, megaplay, ROT0, "Sega",    "MegaPlay: BIOS", NOT_A_DRIVER, &generic_ctrl, NULL )
-/* 01 */ GAMEB( 1993, mp_sonic, megaplay, megaplay, megaplay, mp_sonic, megaplay, ROT0, "Sega",    "Sonic The Hedgehog", &megaplay_ctrl, NULL  )
-/* 02 */ GAMEB( 1993, mp_gaxe2, megaplay, megaplay, megaplay, mp_gaxe2, megaplay, ROT0, "Sega",    "Golden Axe II (revision B)", &megaplay_ctrl, NULL  )
-/* 02 */ GAMEB( 1993, mp_gaxe2a, mp_gaxe2, megaplay, megaplay, mp_gaxe2, megaplay, ROT0, "Sega",    "Golden Axe II", &megaplay_ctrl, NULL  )
-/* 03 */ GAMEB( 1993, mp_gslam, megaplay, megaplay, megaplay, mp_gslam, megaplay, ROT0, "Sega",    "Grand Slam", &megaplay_ctrl, NULL )
-/* 03 */ GAMEB( 1993, mp_sor2,  megaplay, megaplay, megaplay, mp_sor2,	megaplay, ROT0, "Sega",    "Streets Of Rage II", &megaplay_ctrl, NULL  )
-/* 04 */ GAMEB( 1993, mp_twcup, megaplay, megaplay, megaplay, mp_twcup, megaplay, ROT0, "Sega",    "Tecmo World Cup", &megaplay_ctrl, NULL  )
-/* 05 */ GAMEB( 1993, mp_soni2, megaplay, megaplay, megaplay, mp_soni2, megaplay, ROT0, "Sega",    "Sonic The Hedgehog 2", &megaplay_ctrl, NULL  )
-/* 06 */ GAMEB( 1993, mp_bio,   megaplay, megaplay, megaplay, mp_bio,	  megaplay, ROT0, "Sega",    "Bio-Hazard Battle", &megaplay_ctrl, NULL  )
-/* 07 */ GAMEB( 1993, mp_shnb3, megaplay, megaplay, megaplay, mp_shnb3, megaplay, ROT0, "Sega",    "Shinobi III", &megaplay_ctrl, NULL )
-/* 10 */ GAMEB( 1993, mp_gunhe, megaplay, megaplay, megaplay, mp_gunhe, megaplay, ROT0, "Sega",    "Gunstar Heroes", &megaplay_ctrl, NULL )
-/* 11 */ GAMEB( 1993, mp_mazin, megaplay, megaplay, megaplay, mp_mazin, megaplay, ROT0, "Sega",    "Mazin Wars / Mazin Saga", &megaplay_ctrl, NULL )
-/* ?? */ GAMEB( 1993, mp_col3,  megaplay, megaplay, megaplay, megaplay, megaplay, ROT0, "Sega",    "Columns III", &megaplay_ctrl, NULL )
-/* -- */ GAMEB( 2026, mp_addams, megaplay, megaplay, megaplay_nvram, mp_addams, megaplay, ROT0, "hack", "The Addams Family ARCADE (Mega Play)", &megaplay_ctrl, NULL )
+/* -- */ GAMEBX(1993, megaplay, 0,        megaplay, megaplay, megaplay, megaplay, ROT0, "Sega",    "Mega Play BIOS", NOT_A_DRIVER, &generic_ctrl )
+/* 01 */ GAMEB( 1993, mp_sonic, megaplay, megaplay, megaplay, mp_sonic, megaplay, ROT0, "Sega",    "Sonic The Hedgehog (Mega Play)", &megaplay_ctrl  )
+/* 02 */ GAMEB( 1993, mp_gaxe2, megaplay, megaplay, megaplay, mp_gaxe2, megaplay, ROT0, "Sega",    "Golden Axe II (Mega Play) (Rev B)", &megaplay_ctrl  )
+/* 02 */ GAMEB( 1993, mp_gaxe2a, mp_gaxe2, megaplay, megaplay, mp_gaxe2, megaplay, ROT0, "Sega",    "Golden Axe II (Mega Play)", &megaplay_ctrl  )
+/* 03 */ GAMEB( 1993, mp_gslam, megaplay, megaplay, megaplay, mp_gslam, megaplay, ROT0, "Sega",    "Grand Slam (Mega Play)", &megaplay_ctrl )
+/* 03 */ GAMEB( 1993, mp_sor2,  megaplay, megaplay, megaplay, mp_sor2,	megaplay, ROT0, "Sega",    "Streets of Rage II (Mega Play)", &megaplay_ctrl  )
+/* 04 */ GAMEB( 1993, mp_twcup, megaplay, megaplay, megaplay, mp_twcup, megaplay, ROT0, "Sega",    "Tecmo World Cup (Mega Play)", &megaplay_ctrl  )
+/* 05 */ GAMEB( 1993, mp_soni2, megaplay, megaplay, megaplay, mp_soni2, megaplay, ROT0, "Sega",    "Sonic The Hedgehog 2 (Mega Play)", &megaplay_ctrl  )
+/* 06 */ GAMEB( 1993, mp_bio,   megaplay, megaplay, megaplay, mp_bio,	  megaplay, ROT0, "Sega",    "Bio-hazard Battle (Mega Play)", &megaplay_ctrl  )
+/* 07 */ GAMEB( 1993, mp_shnb3, megaplay, megaplay, megaplay, mp_shnb3, megaplay, ROT0, "Sega",    "Shinobi III (Mega Play)", &megaplay_ctrl )
+/* 10 */ GAMEB( 1993, mp_gunhe, megaplay, megaplay, megaplay, mp_gunhe, megaplay, ROT0, "Sega",    "Gunstar Heroes (Mega Play)", &megaplay_ctrl )
+/* 11 */ GAMEB( 1993, mp_mazin, megaplay, megaplay, megaplay, mp_mazin, megaplay, ROT0, "Sega",    "Mazin Wars / Mazin Saga (Mega Play)", &megaplay_ctrl )
+/* ?? */ GAMEB( 1993, mp_col3,  megaplay, megaplay, megaplay, megaplay, megaplay, ROT0, "Sega",    "Columns III (Mega Play)", &megaplay_ctrl )
+/* -- */ GAMEB( 2026, mp_addams, megaplay, megaplay, megaplay_nvram, mp_addams, megaplay, ROT0, "hack", "The Addams Family ARCADE (Mega Play)", &megaplay_ctrl )

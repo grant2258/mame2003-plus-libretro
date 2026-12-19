@@ -10,7 +10,7 @@
 	Moved here from drivers/segac2.c, as in current MAME (megatech.cpp);
 	the Mega Drive part (68000, sound Z80, I/O, interrupts) is shared with
 	the other Mega Drive based boards (machine/megadriv.c), the VDP is in
-	vidhrdw/segavdp.c and the video glue in vidhrdw/segac2_vidhrdw.c.
+	vidhrdw/315_5313.c.
 
 	As in current MAME:
 	- the BIOS cart slots (select, banked RAM, the window into the cart);
@@ -28,6 +28,7 @@
 #include "megadriv.h"
 
 /* the BIOS VDP, in vidhrdw/segasyse_vidhrdw.c */
+int start_megatech_video_normal(void);
 extern UINT8 *segae_vdp_vram[];
 extern UINT8 *segae_vdp_regs[];
 extern UINT8 *segae_vdp_cram[];
@@ -71,14 +72,17 @@ static void megatech_switch_cart(void)
 {
 	/* the game CPUs are held in reset, the one of the cart restarts */
 	cpunum_set_input_line(0, INPUT_LINE_RESET, ASSERT_LINE);
-	cpunum_set_input_line(1, INPUT_LINE_HALT, ASSERT_LINE);
+	cpunum_set_input_line(1, INPUT_LINE_RESET, ASSERT_LINE);
+	YM2612_sh_reset();
+	sega315_5313_reset();
+	sega315_5313_stop_scanline_timer();
 
 	if (mt_cart_select == 0)
 	{
 		if (mt_sms_cart)
 		{
 			sms_reset();
-			cpunum_set_input_line(1, INPUT_LINE_RESET, PULSE_LINE);
+			cpunum_set_input_line(1, INPUT_LINE_RESET, CLEAR_LINE);
 			cpunum_set_input_line(1, INPUT_LINE_HALT, CLEAR_LINE);
 		}
 		else
@@ -198,7 +202,7 @@ WRITE8_HANDLER (megatech_bios_port_be_bf_w)
 struct SN76496interface megatech_sn76489_intf =
 {
 	2,
-	{ 53693100/15, 53693100/15 },	/* Clock: 3.58 MHz */
+	{ MD_MASTER_CLOCK/15, MD_MASTER_CLOCK/15 },	/* Clock: 3.58 MHz */
 	{ 50, 50 }						/* Volume */
 };
 
@@ -783,10 +787,10 @@ ADDRESS_MAP_END
 static ADDRESS_MAP_START( megatech_68k_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0x000000, 0x3fffff) AM_READWRITE(MRA16_ROM, MWA16_ROM)	/* Cartridge Program Rom */
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(megatech_genesis_io_r, genesis_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
-	AM_RANGE(0xa11000, 0xa11203) AM_WRITE(genesis_ctrl_w)
+	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)				/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)				/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)				/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)				/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
 	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
@@ -818,11 +822,6 @@ static MACHINE_INIT( megatech )
 	if (mt_sms_cart)
 		genesis_z80_ram = sms_genesis_z80_ram;
 
-	if (!mt_sms_cart)
-	{
-		memory_set_bankptr(1, &genesis_z80_ram[0]);
-		memory_set_bankptr(2, &genesis_z80_ram[0]);
-	}
 	memory_set_bankptr(3, &genesis_68k_ram[0]);
 
 	machine_init_genesis();
@@ -830,7 +829,9 @@ static MACHINE_INIT( megatech )
 	/* a Master System cart: the 68000 is off, the Z80 runs the cart */
 	if (mt_sms_cart)
 	{
+		sega315_5313_stop_scanline_timer();
 		cpunum_set_input_line(0, INPUT_LINE_HALT, ASSERT_LINE);
+		cpunum_set_input_line(1, INPUT_LINE_RESET, CLEAR_LINE);
 		cpunum_set_input_line(1, INPUT_LINE_HALT, CLEAR_LINE);
 		sms_reset();
 	}
@@ -1093,7 +1094,9 @@ static VIDEO_START( megatech_mt )
 	static const UINT8 level_5313[4] = { 0, 99, 162, 255 };
 	int i;
 
-	if (video_start_megatech())
+	if (megadriv_vdp_start(0, 0))
+		return 1;
+	if (start_megatech_video_normal())
 		return 1;
 
 	for (i = 0; i < 64; i++)
@@ -1144,33 +1147,37 @@ static void megatech_draw_bios(struct mame_bitmap *bitmap, const struct rectangl
 /* the BIOS display on top, the game below (two monitors on the real cabinet) */
 static VIDEO_UPDATE( megatech )
 {
-	int y;
-
+	int lines = sega315_5313_visible_lines();
+	int width = sega315_5313_width();
+	int y, x;
 
 	megatech_draw_bios(bitmap, cliprect);
 
 	for (y = cliprect->min_y; y <= cliprect->max_y; y++)
 	{
 		UINT16 *dest = (UINT16 *)bitmap->line[y];
+		const UINT16 *src;
 
 		if (y < 224)
 			continue;
 
-		if (segavdp_get_reg(12) & 0x81)
-			segavdp_draw_line(dest, y - 224, 0);
+		src = sega315_5313_line(lines > 240 ? (y - 224) * 2 : y - 224);
+		if (width == 320)
+			memcpy(dest, src, 320 * sizeof(UINT16));
 		else
 		{
-			/* H32 mode: 256 pixels in the middle of the screen (the VDP
-			   draws a little outside the 320 pixels: the margins) */
-			UINT16 line[16 + 320 + 16];
-			int x;
-
-			segavdp_draw_line(line + 16, y - 224, 0);
+			/* H32 mode: 256 pixels in the middle of the screen */
 			for (x = 0; x < 32; x++)
 				dest[x] = dest[x + 288] = get_black_pen();
-			memcpy(dest + 32, line + 16, 256 * sizeof(UINT16));
+			memcpy(dest + 32, src, 256 * sizeof(UINT16));
 		}
 	}
+}
+
+static VIDEO_EOF( megatech )
+{
+	if (!mt_sms_cart)
+		video_eof_megadriv();
 }
 
 static VIDEO_UPDATE( megatech_sms )
@@ -1218,18 +1225,18 @@ static MACHINE_DRIVER_START( megatech )
 	MDRV_IMPORT_FROM( genesis_base )
 	MDRV_CPU_MODIFY("main")
 	MDRV_CPU_PROGRAM_MAP(megatech_68k_map, 0)
-	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_HAS_SHADOWS | VIDEO_HAS_HIGHLIGHTS | VIDEO_DUAL_MONITOR)
+	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_DUAL_MONITOR)
 
 	MDRV_VIDEO_START(megatech_mt)
+	MDRV_VIDEO_EOF(megatech)
 	MDRV_VIDEO_UPDATE(megatech)
 	MDRV_MACHINE_INIT(megatech)
 
 	MDRV_ASPECT_RATIO(4,6)
-	MDRV_SCREEN_SIZE(320,224+224) /* the BIOS screen/menu on top */
-	MDRV_VISIBLE_AREA(0, 319, 0, 224+223)
+	MDRV_SCREEN_RAW_PARAMS(MD_MASTER_CLOCK / 5, 342, 0, 320, 524, 0, 224+224) /* the BIOS screen/menu on top */
 	MDRV_PALETTE_LENGTH(2048+32+64+64) /* +32 for the BIOS VDP code, +64+64 for the mode 4 colours */
 
-	MDRV_CPU_ADD_TAG("megatech_bios", Z80, 53693100 / 15) /* ?? */
+	MDRV_CPU_ADD_TAG("megatech_bios", Z80, MD_MASTER_CLOCK / 15) /* ?? */
 	MDRV_CPU_PROGRAM_MAP(megatech_bios_map, 0)
 	MDRV_CPU_IO_MAP(megatech_bios_portmap, 0)
 	MDRV_CPU_VBLANK_INT(megatech_bios_irq, 262)
@@ -1259,9 +1266,19 @@ MACHINE_DRIVER_END
 
 /* 12368-xx  xx is the game number? if so there are a _lot_ of carts, mt_beast is 01, mt_sonic is 52! */
 
+SYSTEM_BIOS_START( megatech )
+	SYSTEM_BIOS_ADD( 0, "ver1",  "Ver 1" )
+	SYSTEM_BIOS_ADD( 1, "ver0a", "Ver 0 Rev A" )
+	SYSTEM_BIOS_ADD( 2, "ver0b", "Ver 0 Rev B" )
+	SYSTEM_BIOS_ADD( 3, "ver0aa","Ver 0 Rev B (alt?)" )
+SYSTEM_BIOS_END
+
 #define MEGATECH_BIOS \
 	ROM_REGION( 0x10000, REGION_CPU3, 0 ) /* Bios */ \
-	ROM_LOAD( "epr-12664.20", 0x000000, 0x8000, CRC(f71e9526) SHA1(1c7887541d02c41426992d17f8e3db9e03975953) )
+	ROMX_LOAD( "epr-12664.20",  0x000000, 0x8000, CRC(f71e9526) SHA1(1c7887541d02c41426992d17f8e3db9e03975953), ROM_BIOS(1) ) \
+	ROMX_LOAD( "epr-12263a.20", 0x000000, 0x8000, CRC(07c3f423) SHA1(50c28bbc2d4349c820d988ae3f20aae3f808545f), ROM_BIOS(2) ) \
+	ROMX_LOAD( "epr-12263b.20", 0x000000, 0x8000, CRC(ca26c87a) SHA1(987a18bede6e54cd73c4434426eb6c302a37cdc5), ROM_BIOS(3) ) \
+	ROMX_LOAD( "epr-12604a.20", 0x000000, 0x8000, CRC(884e4aa5) SHA1(c9008c431a937c084fb475273093ca0b434b5f47), ROM_BIOS(4) )
 
 ROM_START( megatech )
 	MEGATECH_BIOS
@@ -1281,6 +1298,16 @@ ROM_START( mt_astro ) /* Astro Warrior */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "ep13817.ic2", 0x000000, 0x20000, CRC(299cbb74) SHA1(901697a3535ad70190647f34ad5b30b695d54542) )
 	ROM_LOAD16_BYTE( "epr-12368-13.ic1", 0x300001, 0x08000, CRC(4038cbd1) SHA1(696bc1efce45d9f0052b2cf0332a232687c8d6ab) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_gfoot ) /* Great Football */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-10576f.ic1", 0x000000, 0x020000, CRC(2055825f) SHA1(a768f44ce7e50083ffe8c4b5e3ac93ceb7bd3266) )
+	ROM_LOAD16_BYTE( "epr-12368-19.ic2", 0x300001, 0x08000, CRC(e27cb37a) SHA1(2b6259957e86d033a5689fd716a9efcfeff7d5ba) )
 
 	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
 
@@ -1309,10 +1336,31 @@ ROM_START( mt_gng ) /* Ghouls'n Ghosts */
 	MEGATECH_BIOS
 ROM_END
 
+ROM_START( mt_shang ) /* Super Hang-On */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-12640.ic1", 0x000000, 0x080000, CRC(2fe2cf62) SHA1(4728bcc847deb38b16338cbd0154837cd4a07b7d) )
+	ROM_LOAD16_BYTE( "epr-12368-24.ic2", 0x300001, 0x08000, CRC(6c2db7e3) SHA1(8de0a10ed9185c9e98f17784811a79d3ce8c4c03) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 ROM_START( mt_gaxe ) /* Golden Axe */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "12806.ic1", 0x000000, 0x080000, CRC(43456820) SHA1(2f7f1fcd979969ac99426f11ab99999a5494a121) )
 	ROM_LOAD16_BYTE( "epr-12368-25.ic2", 0x300001, 0x08000, CRC(1f07ed28) SHA1(9d54192f4c6c1f8a51c38a835c1dd1e4e3e8279e) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+/* why is this pre-swapped like a console dump?? */
+ROM_START( mt_fwrld ) /* Forgotten Worlds */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD( "mpr-12672-h.ic1", 0x000000, 0x080000, CRC(d0ee6434) SHA1(8b9a37c206c332ef23dc71f09ec40e1a92b1f83a) )
+	ROM_LOAD16_BYTE( "epr-12368-26.ic2", 0x300001, 0x08000, CRC(4623b573) SHA1(29df4a5c5de66cd9cb7519e4f30000f7dddc2138) )
 
 	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
 
@@ -1339,6 +1387,16 @@ ROM_START( mt_sonic ) /* Sonic The Hedgehog */
 	MEGATECH_BIOS
 ROM_END
 
+ROM_START( mt_sonia ) /* Sonic The Hedgehog (alt)*/
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp13933.ic1", 0x000000, 0x080000, CRC(13775004) SHA1(5decfd35944a2d0e7b996b9a4a12b616a309fd5e) )
+	ROM_LOAD16_BYTE( "epr-12368-52.ic2", 0x300001, 0x8000,  CRC(6a69d20c) SHA1(e483b39ff6eca37dc192dc296d004049e220554a) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 ROM_START( mt_gaxe2 ) /* Golden Axe 2 */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp14272.ic1", 0x000000, 0x080000, CRC(d4784cae) SHA1(b6c286027d06fd850016a2a1ee1f1aeea080c3bb) )
@@ -1349,10 +1407,51 @@ ROM_START( mt_gaxe2 ) /* Golden Axe 2 */
 	MEGATECH_BIOS
 ROM_END
 
+ROM_START( mt_stf ) /* Sports Talk Football */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp14356a-f.ic1", 0x000000, 0x100000, CRC(20cf32f6) SHA1(752314346a7a98b3808b3814609e024dc0a4108c) )
+	ROM_LOAD16_BYTE( "epr-12368-58.ic2", 0x300001, 0x08000, CRC(dce2708e) SHA1(fcebb1899ee11468f6bda705899f074e7de9d723) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_mlh ) /* Mario Lemieux Hockey */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-14376-h.ic1", 0x000000, 0x80000, CRC(aa9be87e) SHA1(dceed94eaeb30e534f6953a4bc25ff37673b1e6b) )
+	ROM_LOAD16_BYTE( "epr-12368-59.ic2", 0x300001, 0x08000, CRC(6d47b438) SHA1(0a145f6438e4e55c957ae559663c37662b685246) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 ROM_START( mt_fshrk ) /* Fire Shark */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp14341.ic1", 0x000000, 0x080000, CRC(04d65ebc) SHA1(24338aecdc52b6f416548be722ca475c83dbae96) )
 	ROM_LOAD16_BYTE( "epr-12368-53.ic2", 0x300001, 0x08000, CRC(4fa61044) SHA1(7810deea221c10b0b2f5233443d81f4f1998ee58) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_spman ) /* Spider-Man */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp14027-sm.ic1", 0x000000, 0x080000, CRC(e2c08a06) SHA1(39e592eafd47e2aa6edbb4845d44750057bff890) )
+	ROM_LOAD16_BYTE( "epr-12368-54.ic2", 0x300001, 0x08000,  CRC(30b68988) SHA1(04eeb0fad732a791b6bc0c0846306d567573649f) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_calga ) /* California Games */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_BYTE( "epr-14494.ic1", 0x000001, 0x040000, CRC(cbe58b1b) SHA1(ea067fc08e644c993f8d13731425c9296c1a2a75) )
+	ROM_LOAD16_BYTE( "epr-14495.ic2", 0x000000, 0x040000, CRC(cb956f4f) SHA1(3574c496b79aefdec7d02975490ebe3bb373bc60) )
+	ROM_LOAD16_BYTE( "epr-12368-55.ic3", 0x300001, 0x08000, CRC(6f7dd8f5) SHA1(a6cb1aa8c3635738dd9e4d3e0d729d089fd9b599) )
 
 	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
 
@@ -1379,10 +1478,43 @@ ROM_START( mt_bbros ) /* Bonanza Bros. */
 	MEGATECH_BIOS
 ROM_END
 
+ROM_START( mt_srage ) /* Streets of Rage */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-14125-s.ic1", 0x000000, 0x080000, CRC(db4ac746) SHA1(c7cc24e2329f279574513fa32bbf79f72f75aeea) )
+	ROM_LOAD16_BYTE( "epr-12368-51.ic2", 0x300001, 0x08000, CRC(49b7d6f4) SHA1(96e69851c92715e7daf35b184cf374147a8d2880) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 ROM_START( mt_kcham ) /* Kid Chameleon */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp14557.ic1", 0x000000, 0x100000, CRC(e1a889a4) SHA1(a2768eacafc47d371e5276f0cce4b12b6041337a) )
 	ROM_LOAD16_BYTE( "epr-12368-60.ic2", 0x300001, 0x08000, CRC(a8e4af18) SHA1(dfa49f6ec4047718f33dba1180f6204dbaff884c) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+/* original dump of mpr-14674.ic1 had CRC(c2b9a802) SHA1(108cc844c944125f9d271a2f2db094301294e8c2) */
+/* with the byte at offset 3 being F6 instead of Fe, this seems like a bad dump when compared to the Genesis rom which */
+/* has been verified on multiple carts, chances are the ROM had developed a fault. */
+ROM_START( mt_tout ) /* Turbo Outrun */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-14674.ic1", 0x000000, 0x080000, CRC(453712a2) SHA1(5d2c8430a9a14aac7f19c22617539b0503ab92cd) )
+	ROM_LOAD16_BYTE( "epr-12368-61.ic2", 0x300001, 0x08000, CRC(4aa0b2a2) SHA1(bce03f88d6cfd02683d51c28058f6229fda13b49) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_soni2 ) /* Sonic The Hedgehog 2 */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp15000a-f.ic1", 0x000000, 0x100000, CRC(679ebb49) SHA1(557482064677702454562f753460993067ef9e16) )
+	ROM_LOAD16_BYTE( "epr-12368-62.ic2", 0x300001, 0x08000, CRC(14a8566f) SHA1(d1d14162144bf068ddd19e9736477ff98fb43f9e) )
 
 	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
 
@@ -1403,6 +1535,56 @@ ROM_START( mt_mwalk ) /* Moonwalker */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp13285a.ic1", 0x000000, 0x080000, CRC(189516e4) SHA1(2a79e07da2e831832b8d448cae87a833c85e67c9) )
 	ROM_LOAD16_BYTE( "epr-12368-40.ic2", 0x300001, 0x08000, CRC(0482378c) SHA1(734772f3ddb5ff82b76c3514d18a464b2bce8381) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_crack ) /* Crack Down */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp13578a-s.ic1", 0x000000, 0x080000, CRC(23f19893) SHA1(09aca793871e2246af4dc24925bc1eda8ff34446) )
+	ROM_LOAD16_BYTE( "epr-12368-41.ic2", 0x300001, 0x08000, CRC(3014acec) SHA1(07953e9ae5c23fc7e7d08993b215f4dfa88aa5d7) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_shado ) /* Shadow Dancer */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-13571-s.ic1", 0x000000, 0x080000, CRC(56a29310) SHA1(55836177e4a1e2deb68408976b29d0282cf661a9) )
+	ROM_LOAD16_BYTE( "epr-12368-43.ic2", 0x300001, 0x08000, CRC(1116cbc7) SHA1(ba6dd21ceadeedf730b71b67acbd20d9067114f3) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_arrow ) /* Arrow Flash */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr13396h.ic1", 0x000000, 0x080000, CRC(091226e3) SHA1(cb15c6277314f3c4a86b5ae5823f72811d5d269d) )
+	ROM_LOAD16_BYTE( "epr-12368-44.ic2", 0x300001, 0x08000, CRC(e653065d) SHA1(96b014fc4df8eb2188ac94ed0a778d974fe6dcad) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_astrm ) /* Alien Storm */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp13941.ic1", 0x000000, 0x080000, CRC(d71b3ee6) SHA1(05f272dad243d132d517c303388248dc4c0482ed) )
+	ROM_LOAD16_BYTE( "epr-12368-47.ic2", 0x300001, 0x08000, CRC(31fb683d) SHA1(e356da020bbf817b97fb10c27f75cf5931edf4fc) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_wwar ) /* Wrestle War */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-14025-f.ic1", 0x000000, 0x080000, CRC(26e899fe) SHA1(6d28e154ae2e4196097a2aa96c5acd5dfe7e3d2b) )
+	ROM_LOAD16_BYTE( "epr-12368-48.ic2", 0x300001, 0x08000, CRC(25817bc2) SHA1(ba1bbb952aff12fb4d3ecfb10d82c54128439395) )
 
 	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
 
@@ -1470,6 +1652,16 @@ ROM_START( mt_tlbba ) /* Tommy Lasorda Baseball */
 	MEGATECH_BIOS
 ROM_END
 
+ROM_START( mt_cols ) /* Columns */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mp13193-t.ic1", 0x000000, 0x080000, CRC(8c770e2f) SHA1(02a3626025c511250a3f8fb3176eebccc646cda9) )
+	ROM_LOAD16_BYTE( "epr-12368-36.ic3",   0x300001, 0x008000,  CRC(a4b29bac) SHA1(c9be866ac96243897d09612fe17562e0481f66e3) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 ROM_START( mt_ggolf ) /* Great Golf */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp11129f.ic1", 0x000000, 0x020000, CRC(c6611c84) SHA1(eab0eed872dd26b13bcf0b2dd74fcbbc078812c9) )
@@ -1490,6 +1682,26 @@ ROM_START( mt_gsocr ) /* Great Soccer */
 	MEGATECH_BIOS
 ROM_END
 
+ROM_START( mt_orun ) /* Out Run */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-11078.ic1", 0x000000, 0x040000, CRC(5589d8d2) SHA1(4f9b61b24f0d9fee0448cdbbe8fc05411dbb1102) )
+	ROM_LOAD16_BYTE( "epr-12368-06.ic2", 0x300001, 0x08000, CRC(c7c74429) SHA1(22ee261a653e10d66e0d6703c988bb7f236a7571) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+ROM_START( mt_asyn ) /* Alien Syndrome */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-11194.ic1", 0x000000, 0x040000, CRC(4cc11df9) SHA1(5d786476b275de34efb95f576dd556cf4b335a83) )
+	ROM_LOAD16_BYTE( "epr-12368-07.ic2", 0x300001, 0x08000, CRC(14f4a17b) SHA1(0fc010ac95762534892f1ae16986dbf1c25399d3) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 ROM_START( mt_parlg ) /* Parlour Games */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp11404.ic1", 0x000000, 0x020000, CRC(e030e66c) SHA1(06664daf208f07cb00b603b12eccfc3f01213a17) )
@@ -1504,6 +1716,18 @@ ROM_START( mt_shnbi ) /* Shinobi */
 	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
 	ROM_LOAD16_WORD_SWAP( "mp11706.ic1", 0x000000, 0x040000, CRC(0c6fac4e) SHA1(7c0778c055dc9c2b0aae1d166dbdb4734e55b9d1) )
 	ROM_LOAD16_BYTE( "epr-12368-08.ic2", 0x300001, 0x08000, CRC(103a0459) SHA1(d803ddf7926b83785e8503c985b8c78e7ccb5dac) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
+/* note, dump was bad, but the good (uniquely identifiable) parts matched the 'fantasy zone (world) (v1.2).bin' SMS rom */
+/* so I'm using that until it gets verified. */
+ROM_START( mt_fz ) /* Fantasy Zone */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD16_WORD_SWAP( "mpr-10118.ic1", 0x000000, 0x020000, CRC(65d7e4e0) SHA1(0278cd120dc3a7707eda9314c46c7f27f9e8fdda) )
+	ROM_LOAD16_BYTE( "epr-12368-09.bin", 0x300001, 0x08000, CRC(373d2a70) SHA1(c39dd1003d71a417b12a359126bfef64c7a2fd00) )
 
 	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
 
@@ -1540,6 +1764,17 @@ ROM_START( mt_tgolf ) /* Arnold Palmer Tournament Golf */
 	MEGATECH_BIOS
 ROM_END
 
+/* why is this pre-swapped like a console dump?? */
+ROM_START( mt_srbb ) /* Super Real Basketball */
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASE00 )
+	ROM_LOAD( "mpr-12904f.ic1", 0x000000, 0x080000, CRC(4346e11a) SHA1(c86725780027ef9783cb7884c8770cc030b0cd0d) )
+	ROM_LOAD16_BYTE( "epr-12368-32.ic2", 0x300001, 0x08000, CRC(f70adcbe) SHA1(d4412a7cd59fe282a1c6619aa1051a2a2e00e1aa) )
+
+	ROM_REGION( 0x10000, REGION_CPU2, 0 ) /* z80 */
+
+	MEGATECH_BIOS
+ROM_END
+
 /******************************************************************************
 	Driver init and game drivers
 ******************************************************************************/
@@ -1567,65 +1802,68 @@ static DRIVER_INIT( mt_sms )
 }
 
 /* nn */ /* nn is part of the instruction rom name, should there be a game for each number? */
-/* -- */ GAMEX( 1989, megatech, 0,        megatech, megatech, megatech, ROT0, "Sega", "Mega-Tech BIOS", NOT_A_DRIVER )
-/* 01 */ GAMEX( 1988, mt_beast, megatech, megatech, megatech, megatech, ROT0, "Sega", "Altered Beast (Mega-Tech)", GAME_IMPERFECT_GRAPHICS )
-/* 02 */ GAME ( 1988, mt_shar2, megatech, megatech, megatech, megatech, ROT0, "Sega", "Space Harrier II (Mega-Tech)" )
-/* 03 */ GAME ( 1988, mt_stbld, megatech, megatech, megatech, megatech, ROT0, "Sega", "Super Thunder Blade (Mega-Tech)" )
-/* 04 */ GAME ( 1987, mt_ggolf, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Great Golf (Mega-Tech, SMS based)" )
-/* 05 */ GAMEX( 198?, mt_gsocr, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Great Soccer (Mega-Tech, SMS based)", GAME_NOT_WORKING ) /* bad dump, as in current MAME */
-/* 06 */ /* unknown*/
-/* 07 */ /* unknown*/
-/* 08 */ GAME ( 1987, mt_shnbi, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Shinobi (Mega-Tech, SMS based)" )
-/* 09 */ /* unknown*/
-/* 10 */ GAME ( 1987, mt_aftrb, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "After Burner (Mega-Tech, SMS based)" )
-/* 11 */ GAMEX( 1989, mt_tfor2, megatech, megatech, megatech, megatech, ROT0, "Techno Soft / Sega", "Thunder Force II MD (Mega-Tech)", GAME_NOT_WORKING )
+/* -- */ GAMEBX( 1989, megatech, 0, megatech, megatech, megatech, megatech, ROT0, "Sega", "Mega-Tech", NOT_A_DRIVER, &generic_ctrl )
+/* 01 */ GAMEBX( 1988, mt_beast, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Altered Beast (Mega-Tech)", GAME_IMPERFECT_GRAPHICS, &generic_ctrl )
+/* 02 */ GAMEB( 1988, mt_shar2, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Space Harrier II (Mega-Tech)", &generic_ctrl )
+/* 03 */ GAMEB( 1988, mt_stbld, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Super Thunder Blade (Mega-Tech)", &generic_ctrl )
+/* 04 */ GAMEB( 1987, mt_ggolf, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Great Golf (Mega-Tech, SMS based)", &generic_ctrl )
+/* 05 */ GAMEBX( 198?, mt_gsocr, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Great Soccer (Mega-Tech, SMS based)", GAME_NOT_WORKING, &generic_ctrl ) /* bad dump, as in current MAME */
+/* 06 */ GAMEB( 1987, mt_orun, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Out Run (Mega-Tech, SMS based)", &generic_ctrl )
+/* 07 */ GAMEB( 1987, mt_asyn, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Alien Syndrome (Mega-Tech, SMS based)", &generic_ctrl )
+/* 08 */ GAMEB( 1987, mt_shnbi, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Shinobi (Mega-Tech, SMS based)", &generic_ctrl )
+/* 09 */ GAMEB( 1987, mt_fz, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Fantasy Zone (Mega-Tech, SMS based)", &generic_ctrl )
+/* 10 */ GAMEB( 1987, mt_aftrb, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "After Burner (Mega-Tech, SMS based)", &generic_ctrl )
+/* 11 */ GAMEBX( 1989, mt_tfor2, megatech, megatech, megatech, megatech, megatech, ROT0, "Techno Soft / Sega", "Thunder Force II MD (Mega-Tech)", GAME_NOT_WORKING, &generic_ctrl )
 /* 12 */ /* unknown*/
-/* 13 */ GAME ( 1986, mt_astro, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Astro Warrior (Mega-Tech, SMS based)" )
+/* 13 */ GAMEB( 1986, mt_astro, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Astro Warrior (Mega-Tech, SMS based)", &generic_ctrl )
 /* 14 */ /* unknown*/
 /* 15 */ /* unknown*/
 /* 16 */ /* unknown*/ 
 /* 17 */ /* unknown*/
 /* 18 */ /* unknown*/
-/* 19 */ /* unknown*/
-/* 20 */ GAME ( 1989, mt_lastb, megatech, megatech, megatech, megatech, ROT0, "Sega", "Last Battle (Mega-Tech)" )
-/* 21 */ GAME ( 1989, mt_wcsoc, megatech, megatech, megatech, megatech, ROT0, "Sega", "World Championship Soccer (Mega-Tech)" )
-/* 22 */ GAME ( 1989, mt_tetri, megatech, megatech, megatech, megatech, ROT0, "Sega", "Tetris (Mega-Tech)" )
-/* 23 */ GAME ( 1989, mt_gng, megatech, megatech, megatech, megatech, ROT0, "Capcom / Sega", "Ghouls'n Ghosts (Mega-Tech)" )
-/* 24 */ /* unknown*/
-/* 25 */ GAMEX( 1989, mt_gaxe, megatech, megatech, megatech, megatech, ROT0, "Sega", "Golden Axe (Mega-Tech)", GAME_NOT_WORKING )
-/* 26 */ /* unknown*/
-/* 27 */ GAME ( 1989, mt_mystd, megatech, megatech, megatech, megatech, ROT0, "Sega", "Mystic Defender (Mega-Tech)" )
-/* 28 */ GAME ( 1989, mt_revsh, megatech, megatech, megatech, megatech, ROT0, "Sega", "The Revenge of Shinobi (Mega-Tech)" )
-/* 29 */ GAME ( 1987, mt_parlg, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Parlour Games (Mega-Tech, SMS based)" )
+/* 19 */ GAMEB( 1987, mt_gfoot, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Great Football (Mega-Tech, SMS based)", &generic_ctrl )
+/* 20 */ GAMEB( 1989, mt_lastb, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Last Battle (Mega-Tech)", &generic_ctrl )
+/* 21 */ GAMEB( 1989, mt_wcsoc, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "World Championship Soccer (Mega-Tech)", &generic_ctrl )
+/* 22 */ GAMEB( 1989, mt_tetri, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Tetris (Mega-Tech)", &generic_ctrl )
+/* 23 */ GAMEB( 1989, mt_gng, megatech, megatech, megatech, megatech, megatech, ROT0, "Capcom / Sega", "Ghouls'n Ghosts (Mega-Tech)", &generic_ctrl )
+/* 24 */ GAMEB( 1989, mt_shang, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Super Hang-On (Mega-Tech)", &generic_ctrl )
+/* 25 */ GAMEBX( 1989, mt_gaxe, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Golden Axe (Mega-Tech)", GAME_NOT_WORKING, &generic_ctrl )
+/* 26 */ GAMEB( 1989, mt_fwrld, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Forgotten Worlds (Mega-Tech)", &generic_ctrl )
+/* 27 */ GAMEB( 1989, mt_mystd, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Mystic Defender (Mega-Tech)", &generic_ctrl )
+/* 28 */ GAMEB( 1989, mt_revsh, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "The Revenge of Shinobi (Mega-Tech)", &generic_ctrl )
+/* 29 */ GAMEB( 1987, mt_parlg, megatech, megatech, megatech_sms, megatech, mt_sms, ROT0, "Sega", "Parlour Games (Mega-Tech, SMS based)", &generic_ctrl )
 /* 30 */ /* unknown*/
-/* 31 */ GAME ( 1989, mt_tgolf, megatech, megatech, megatech, megatech, ROT0, "Sega", "Arnold Palmer Tournament Golf (Mega-Tech)" )
-/* 32 */ /* unknown*/
+/* 31 */ GAMEB( 1989, mt_tgolf, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Arnold Palmer Tournament Golf (Mega-Tech)", &generic_ctrl )
+/* 32 */ GAMEB( 1989, mt_srbb, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Super Real Basketball (Mega-Tech)", &generic_ctrl )
 /* 33 */ /* unknown*/
 /* 34 */ /* unknown*/
-/* 35 */ GAME ( 1989, mt_tlbba, megatech, megatech, megatech, megatech, ROT0, "Sega", "Tommy Lasorda Baseball (Mega-Tech)" )
-/* 36 */ /* unknown*/
+/* 35 */ GAMEB( 1989, mt_tlbba, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Tommy Lasorda Baseball (Mega-Tech)", &generic_ctrl )
+/* 36 */ GAMEB( 1990, mt_cols, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Columns (Mega-Tech)", &generic_ctrl )
 /* 37 */ /* unknown*/
-/* 38 */ GAME ( 1990, mt_eswat, megatech, megatech, megatech, megatech, ROT0, "Sega", "Cyber Police ESWAT: Enhanced Special Weapons and Tactics (Mega-Tech)" )
-/* 39 */ GAMEX( 1990, mt_smgp, megatech, megatech, megatech, megatech, ROT0, "Sega", "Super Monaco GP (Mega-Tech)", GAME_NOT_WORKING )
-/* 40 */ GAMEX( 1990, mt_mwalk, megatech, megatech, megatech, megatech, ROT0, "Sega", "Michael Jackson's Moonwalker (Mega-Tech)", GAME_NOT_WORKING )
-/* 41 */ /* unknown*/
+/* 38 */ GAMEB( 1990, mt_eswat, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Cyber Police ESWAT: Enhanced Special Weapons and Tactics (Mega-Tech)", &generic_ctrl )
+/* 39 */ GAMEBX( 1990, mt_smgp, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Super Monaco GP (Mega-Tech)", GAME_NOT_WORKING, &generic_ctrl )
+/* 40 */ GAMEB( 1990, mt_mwalk, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Michael Jackson's Moonwalker (Mega-Tech)", &generic_ctrl )
+/* 41 */ GAMEB( 1990, mt_crack, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Crack Down (Mega-Tech)", &generic_ctrl )
 /* 42 */ /* unknown*/
-/* 43 */ /* unknown*/
-/* 44 */ /* unknown*/
+/* 43 */ GAMEB( 1990, mt_shado, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Shadow Dancer (Mega-Tech)", &generic_ctrl )
+/* 44 */ GAMEB( 1990, mt_arrow, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Arrow Flash (Mega-Tech)", &generic_ctrl )
 /* 45 */ /* unknown*/
 /* 46 */ /* unknown*/
-/* 47 */ /* unknown*/
-/* 48 */ /* unknown*/
-/* 49 */ GAME ( 1991, mt_bbros, megatech, megatech, megatech, megatech, ROT0, "Sega", "Bonanza Bros. (Mega-Tech)" )
+/* 47 */ GAMEB( 1990, mt_astrm, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Alien Storm (Mega-Tech)", &generic_ctrl )
+/* 48 */ GAMEB( 1991, mt_wwar, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Wrestle War (Mega-Tech)", &generic_ctrl )
+/* 49 */ GAMEB( 1991, mt_bbros, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Bonanza Bros. (Mega-Tech)", &generic_ctrl )
 /* 50 */ /* unknown*/
-/* 51 */ /* unknown*/
-/* 52 */ GAME ( 1991, mt_sonic, megatech, megatech, megatech, megatech, ROT0, "Sega", "Sonic The Hedgehog (Mega-Tech, set 1)" )
-/* 53 */ GAME ( 1990, mt_fshrk, megatech, megatech, megatech, megatech, ROT0, "Toaplan / Sega", "Fire Shark (Mega-Tech)" )
-/* 54 */ /* unknown*/
-/* 55 */ /* unknown*/
+/* 51 */ GAMEB( 1991, mt_srage, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Streets of Rage (Mega-Tech)", &generic_ctrl )
+/* 52 */ GAMEB( 1991, mt_sonic, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Sonic The Hedgehog (Mega-Tech, set 1)", &generic_ctrl )
+/*    */ GAMEB( 1991, mt_sonia, mt_sonic, megatech, megatech, megatech, megatech, ROT0, "Sega", "Sonic The Hedgehog (Mega-Tech, set 2)", &generic_ctrl )
+/* 53 */ GAMEB( 1990, mt_fshrk, megatech, megatech, megatech, megatech, megatech, ROT0, "Toaplan / Sega", "Fire Shark (Mega-Tech)", &generic_ctrl )
+/* 54 */ GAMEB( 1991, mt_spman, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega / Marvel", "Spider-Man vs The Kingpin (Mega-Tech)", &generic_ctrl )
+/* 55 */ GAMEB( 1991, mt_calga, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "California Games (Mega-Tech)", &generic_ctrl )
 /* 56 */ /* unknown*/
-/* 57 */ GAME ( 1991, mt_gaxe2, megatech, megatech, megatech, megatech, ROT0, "Sega", "Golden Axe II (Mega-Tech)" )
-/* 58 */ /* unknown*/
-/* 59 */ /* unknown*/
-/* 60 */ GAME ( 1992, mt_kcham, megatech, megatech, megatech, megatech, ROT0, "Sega", "Kid Chameleon (Mega-Tech)" )
+/* 57 */ GAMEB( 1991, mt_gaxe2, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Golden Axe II (Mega-Tech)", &generic_ctrl )
+/* 58 */ GAMEB( 1991, mt_stf, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Joe Montana II: Sports Talk Football (Mega-Tech)", &generic_ctrl )
+/* 59 */ GAMEB( 1991, mt_mlh, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Mario Lemieux Hockey (Mega-Tech)", &generic_ctrl )
+/* 60 */ GAMEB( 1992, mt_kcham, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Kid Chameleon (Mega-Tech)", &generic_ctrl )
+/* 61 */ GAMEB( 1992, mt_tout, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Turbo Outrun (Mega-Tech)", &generic_ctrl )
+/* 62 */ GAMEB( 1992, mt_soni2, megatech, megatech, megatech, megatech, megatech, ROT0, "Sega", "Sonic The Hedgehog 2 (Mega-Tech)", &generic_ctrl )
 /* more? */

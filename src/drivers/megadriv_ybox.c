@@ -4,7 +4,7 @@
 	as in current MAME (megadriv_ybox.cpp). Moved here from drivers/segac2.c.
 
 	A Mega Drive with no real Sega parts (as MAME, emulated as a Mega Drive:
-	68000, Z80, YM3438, the PSG and the 315-5313 VDP of vidhrdw/segavdp.c)
+	68000, Z80, YM3438, the PSG and the 315-5313 VDP of vidhrdw/315_5313.c)
 	plus an OKI M6295. The inputs and DIP switches are at 0x700010, the
 	pads are not used.
 
@@ -165,7 +165,7 @@ static struct OKIM6295interface ybox_m6295_intf =
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READ(genesis_68k_to_z80_r)		/* Z80 bus: RAM, YM3438 */ \
 	AM_RANGE(0xa10000, 0xa1001f) AM_READ(ybox_io_r)					/* Mega Drive I/O (no pads) */ \
 	AM_RANGE(0xa11000, 0xa11203) AM_READ(genesis_ctrl_r)				/* Z80 bus request / reset */ \
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */ \
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */ \
 	AM_RANGE(0xe00000, 0xfeffff) AM_READ(ybox_ram_r)					/* Main Ram mirrors */ \
 	AM_RANGE(0xff0000, 0xffffff) AM_READ(MRA16_RAM)					/* Main Ram */
 
@@ -175,7 +175,7 @@ static struct OKIM6295interface ybox_m6295_intf =
 	AM_RANGE(0xa00000, 0xa0ffff) AM_WRITE(genesis_68k_to_z80_w)		/* Z80 bus: RAM, YM3438 */ \
 	AM_RANGE(0xa10000, 0xa1001f) AM_WRITE(genesis_68000_io_w) AM_BASE(&genesis_io_ram)	/* Mega Drive I/O */ \
 	AM_RANGE(0xa11000, 0xa11203) AM_WRITE(genesis_ctrl_w)				/* Z80 bus request / reset */ \
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */ \
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */ \
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */ \
 	AM_RANGE(0xe00000, 0xfeffff) AM_WRITE(ybox_ram_w)					/* Main Ram mirrors */ \
 	AM_RANGE(0xff0000, 0xffffff) AM_WRITE(MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
@@ -504,22 +504,12 @@ INPUT_PORTS_END
 	Machine drivers
 ******************************************************************************/
 
-/* V-INT / H-INT through the VDP interrupt enables and the HBLANK status
-   bit over the whole blanking, as on the real hardware (songjang waits on
-   HBLANK to write the scroll of each line) */
-static MACHINE_INIT( ybox )
-{
-	machine_init_genesis();
-	genesis_enable_iack();
-}
-
 static MACHINE_DRIVER_START( puckpkmnb )
 
 	/* basic machine hardware: a Mega Drive */
 	MDRV_IMPORT_FROM( genesis )
 	MDRV_CPU_MODIFY("main")
 	MDRV_CPU_PROGRAM_MAP(puckpkmnb_map, 0)
-	MDRV_MACHINE_INIT(ybox)
 
 	/* sound hardware */
 	MDRV_SOUND_ADD(OKIM6295, ybox_m6295_intf)
@@ -688,5 +678,5 @@ GAME ( 2000, puckpkmn,  0,        puckpkmn,  puckpkmn, puckpkmn, ROT0, "Sun Mixi
 GAME ( 2000, jingling,  puckpkmn, jingling,  puckpkmn, puckpkmn, ROT0, "IBS Co. Ltd",         "Jingling Jiazu Genie 2000" )
 GAME ( 2000, puckpkmnb, puckpkmn, puckpkmnb, puckpkmn, puckpkmn, ROT0, "bootleg",             "Puckman Pockimon Genie 2000 (bootleg)" )
 GAMEX( 2000, jzth,      0,        jzth,      jzth,     jzth,     ROT0, "<unknown>",           "Juezhan Tianhuang", GAME_IMPERFECT_SOUND )
-GAMEX( 2000, songjang,  0,        songjang,  songjang, songjang, ROT0, "WAH LAP",             "Songjiangyanyi Final", GAME_IMPERFECT_GRAPHICS )	/* some corruption on the cutscenes between levels (as in MAME) */
+GAMEX( 200?, songjang,  0,        songjang,  songjang, songjang, ROT0, "WAH LAP",             "Songjiangyanyi Final", GAME_IMPERFECT_GRAPHICS )	/* some corruption on the cutscenes between levels (as in MAME) */
 GAMEX( 1999, shuifeng,  0,        songjang,  jzth,     shuifeng, ROT0, "WAH LAP",             "Shuihu Feng Yun Zhuan", GAME_IMPERFECT_GRAPHICS )

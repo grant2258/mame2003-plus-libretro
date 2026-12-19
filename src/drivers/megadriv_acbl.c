@@ -5,7 +5,7 @@
 	The coin-op bootlegs of Mega Drive games, as in current MAME
 	(megadriv_acbl.cpp). Moved here from drivers/segac2.c; the Mega Drive
 	part (68000, sound Z80, I/O, interrupts) is shared with the other Mega
-	Drive based boards (machine/megadriv.c), the VDP is in vidhrdw/segavdp.c.
+	Drive based boards (machine/megadriv.c), the VDP is in vidhrdw/315_5313.c.
 
 	With a PIC16C57 for the coins and the DIP switches:
 		Aladdin, Bare Knuckle II (barek2mb), Bare Knuckle III (barek3mba),
@@ -15,10 +15,9 @@
 		Mortal Kombat 3, Sunset Riders, Super Street Fighter II,
 		Bare Knuckle III / Sunset Riders (2 in 1)
 
-	The PIC of barek2mb is emulated, as in MAME. The PIC dumps of aladmdb
-	and jparkmb are not part of these sets: their PIC is simulated (coins
-	and DIP switches), as are the undumped ones of sonic3mb, twinktmb and
-	barek3mba.
+	The PICs of aladmdb, barek2mb and jparkmb are emulated, as in MAME;
+	the undumped ones of sonic3mb, twinktmb and barek3mba are simulated
+	(coins and DIP switches).
 
 	Mortal Kombat 3, Super Street Fighter II, Bare Knuckle and the 2 in 1
 	have 6 button pads (MAME's TH counter, reset after 1.5ms with TH high).
@@ -45,26 +44,16 @@ static UINT8 acbl_version;		/* version register: 0x20 Japan, 0xa0 export */
 static int acbl_6button;		/* 6 button pads */
 static int acbl_xyz_port;		/* input port of player 1 X, Y, Z */
 static int acbl_exp_port;		/* input port of the 3rd I/O port, -1 = none */
-static int acbl_iack;			/* interrupts acknowledged by the 68000, gated by the VDP enables */
 
 static UINT8 pad_th[2];			/* TH as seen by the pads */
 static UINT8 pad_phase[2];		/* 6 button pad: TH rising edges */
-static UINT32 pad_rise[2];		/* when the last rising edge came */
-static UINT32 acbl_frame;		/* frames, for the pad timeout */
+static mame_timer *pad_idle[2];
 
-/* the time in scanlines: the 6 button pad goes back to phase 0 when TH
-   stays high for 1.5ms (24 lines) after a rising edge */
-#define PAD_TIMEOUT_LINES	24
-
-static UINT32 acbl_line(void)
+/* the 6 button pad goes back to phase 0 when TH stays high for 1.5ms
+   after a rising edge */
+static void pad_timeout(int n)
 {
-	return acbl_frame * 262 + cpu_getscanline();
-}
-
-static void pad_check_timeout(int n)
-{
-	if (pad_th[n] && pad_phase[n] && acbl_line() - pad_rise[n] >= PAD_TIMEOUT_LINES)
-		pad_phase[n] = 0;
+	pad_phase[n] = 0;
 }
 
 /* the 6 data lines of a 6 button pad (active low) */
@@ -73,8 +62,6 @@ static int pad6_lines(int n, int th)
 	int p = readinputport(n);
 	int bc = (p & 0xc0) >> 2;		/* B, C */
 	int as = p & 0x30;				/* A, Start */
-
-	pad_check_timeout(n);
 
 	switch (pad_phase[n])
 	{
@@ -135,11 +122,15 @@ static WRITE16_HANDLER( acbl_io_w )
 		int n = offset - 1;
 		int th = (genesis_io_ram[offset] & 0x40) ? 1 : 0;
 
-		if (acbl_6button && th && !pad_th[n])
+		if (acbl_6button)
 		{
-			pad_check_timeout(n);
-			pad_phase[n] = (pad_phase[n] + 1) & 3;
-			pad_rise[n] = acbl_line();
+			if (!th)
+				timer_adjust(pad_idle[n], TIME_NEVER, 0, 0);
+			else if (!pad_th[n])
+			{
+				timer_adjust(pad_idle[n], TIME_IN_USEC(1500), n, 0);
+				pad_phase[n] = (pad_phase[n] + 1) & 3;
+			}
 		}
 		pad_th[n] = th;
 	}
@@ -151,15 +142,9 @@ static READ16_HANDLER( acbl_dsw_r )
 	return readinputport(3 + offset);
 }
 
-static INTERRUPT_GEN( acbl_vblank_interrupt )
-{
-	acbl_frame++;
-	genesis_vblank_interrupt();
-}
-
 
 /******************************************************************************
-	PIC16C57 (barek2mb), as in current MAME
+	PIC16C57 (aladmdb, barek2mb, jparkmb), as in current MAME
 ******************************************************************************/
 
 static UINT8 mcu_porta;
@@ -248,8 +233,6 @@ static void acbl_state_register(void)
 {
 	state_save_register_UINT8 ("acbl", 0, "pad_th", pad_th, 2);
 	state_save_register_UINT8 ("acbl", 0, "pad_phase", pad_phase, 2);
-	state_save_register_UINT32("acbl", 0, "pad_rise", pad_rise, 2);
-	state_save_register_UINT32("acbl", 0, "frame", &acbl_frame, 1);
 	state_save_register_UINT8 ("acbl", 0, "mcu_porta", &mcu_porta, 1);
 	state_save_register_UINT8 ("acbl", 0, "mcu_portc", &mcu_portc, 1);
 	state_save_register_UINT8 ("acbl", 0, "mcu_in_msb", &mcu_in_latch_msb, 1);
@@ -262,15 +245,10 @@ static MACHINE_INIT( acbl )
 {
 	machine_init_genesis();
 
-	/* as on the real 315-5313: V-INT and H-INT pending until the 68000
-	   takes them, and only while enabled in the VDP registers */
-	if (acbl_iack)
-		genesis_enable_iack();
-
-	pad_th[0] = pad_th[1] = 0;
+	pad_th[0] = pad_th[1] = 1;
 	pad_phase[0] = pad_phase[1] = 0;
-	pad_rise[0] = pad_rise[1] = 0;
-	acbl_frame = 0;
+	timer_adjust(pad_idle[0], TIME_NEVER, 0, 0);
+	timer_adjust(pad_idle[1], TIME_NEVER, 1, 0);
 	mcu_porta = mcu_portc = 0;
 	mcu_in_latch_msb = mcu_in_latch_lsb = 0;
 	mcu_out_latch_msb = mcu_out_latch_lsb = 0;
@@ -282,11 +260,65 @@ static MACHINE_INIT( acbl )
 /* the board configuration, called by the driver inits */
 static void acbl_config(UINT8 version, int six_button, int exp_port, int xyz_port)
 {
-	acbl_iack = 0;
 	acbl_version = version;
 	acbl_6button = six_button;
 	acbl_exp_port = exp_port;
 	acbl_xyz_port = xyz_port;
+	pad_idle[0] = timer_alloc(pad_timeout);
+	pad_idle[1] = timer_alloc(pad_timeout);
+}
+
+static UINT8 conny_coin;
+static UINT16 conny_prot;
+static mame_timer *conny_nmi_timer;
+
+static void conny_nmi_off(int param)
+{
+	megadriv_set_nmi(0);
+}
+
+static INTERRUPT_GEN( conny_coin_check )
+{
+	UINT8 coin = readinputport(2) & 0x01;
+
+	if (coin != conny_coin)
+	{
+		conny_coin = coin;
+		megadriv_set_nmi(1);
+		timer_adjust(conny_nmi_timer, TIME_IN_USEC(1000), 0, 0);
+	}
+}
+
+static void conny_postload(void)
+{
+	timer_adjust(conny_nmi_timer, TIME_NEVER, 0, 0);
+	megadriv_set_nmi(0);
+}
+
+static READ16_HANDLER( conny_prot_r )
+{
+	return conny_prot;
+}
+
+static WRITE16_HANDLER( conny_3in1_bank_w )
+{
+	if (ACCESSING_MSB)
+		memory_set_bank(5, (data >> 8) & 3);
+}
+
+static MACHINE_INIT( conny )
+{
+	machine_init_acbl();
+
+	conny_coin = 0;
+	timer_adjust(conny_nmi_timer, TIME_NEVER, 0, 0);
+}
+
+static MACHINE_INIT( conny3in1 )
+{
+	machine_init_conny();
+
+	memory_set_bank(5, 1);
 }
 
 
@@ -304,8 +336,8 @@ static ADDRESS_MAP_START( md_bootleg_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(acbl_io_r, acbl_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xe00000, 0xe1ffff) AM_READ(MRA16_BANK3)
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK4, MWA16_BANK4)
@@ -319,8 +351,8 @@ static ADDRESS_MAP_START( megadrvb_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(acbl_io_r, acbl_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
 	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
@@ -336,24 +368,56 @@ static ADDRESS_MAP_START( ssf2mdb_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa130f0, 0xa130ff) AM_WRITE(MWA16_NOP)					/* no cart mapper */
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
 	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
 ADDRESS_MAP_END
 
-/* the PCB with an emulated PIC (barek2mb) */
+/* the PCB with an emulated PIC (aladmdb, barek2mb, jparkmb) */
 
 static ADDRESS_MAP_START( md_boot_mcu_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0x000000, 0x1fffff) AM_READWRITE(MRA16_ROM, MWA16_ROM)	/* Cartridge Program Rom */
+	AM_RANGE(0x200000, 0x200001) AM_WRITE(mcu_w)
 	AM_RANGE(0x220000, 0x220001) AM_WRITE(mcu_w)
+	AM_RANGE(0x300000, 0x300001) AM_READ(mcu_r)
 	AM_RANGE(0x330000, 0x330001) AM_READ(mcu_r)
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(acbl_io_r, acbl_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
+	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
+	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
+	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
+ADDRESS_MAP_END
+
+static ADDRESS_MAP_START( md_conny_map, ADDRESS_SPACE_PROGRAM, 16 )
+	AM_RANGE(0x000000, 0x3fffff) AM_READWRITE(MRA16_ROM, MWA16_ROM)	/* Cartridge Program Rom */
+	AM_RANGE(0x800000, 0x800001) AM_READ(input_port_3_word_r)
+	AM_RANGE(0x840000, 0x840001) AM_READ(input_port_2_word_r)
+	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(acbl_io_r, acbl_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
+	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
+	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
+	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
+	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
+	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
+ADDRESS_MAP_END
+
+static ADDRESS_MAP_START( md_conny_3in1_map, ADDRESS_SPACE_PROGRAM, 16 )
+	AM_RANGE(0x000000, 0x0fffff) AM_READWRITE(MRA16_BANK5, MWA16_ROM)
+	AM_RANGE(0x100000, 0x3fffff) AM_READWRITE(MRA16_ROM, MWA16_ROM)	/* Cartridge Program Rom */
+	AM_RANGE(0x800000, 0x800001) AM_READ(input_port_3_word_r)
+	AM_RANGE(0x820000, 0x820001) AM_WRITE(conny_3in1_bank_w)
+	AM_RANGE(0x840000, 0x840001) AM_READ(input_port_2_word_r)
+	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(acbl_io_r, acbl_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
+	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
+	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK3, MWA16_BANK3)	/* Main Ram */
 	AM_RANGE(0xff0000, 0xffffff) AM_READWRITE(MRA16_RAM, MWA16_RAM) AM_BASE(&genesis_68k_ram)	/* Main Ram */
@@ -380,8 +444,6 @@ MACHINE_DRIVER_END
 
 static MACHINE_DRIVER_START( megadrvb_6b )
 	MDRV_IMPORT_FROM( megadrvb )
-	MDRV_CPU_MODIFY("main")
-	MDRV_CPU_VBLANK_INT(acbl_vblank_interrupt, 1)	/* counts the frames for the pad timeout */
 MACHINE_DRIVER_END
 
 static MACHINE_DRIVER_START( ssf2mdb )
@@ -399,45 +461,25 @@ static MACHINE_DRIVER_START( md_boot_mcu )
 	MDRV_CPU_IO_MAP(mcu_portmap, 0)
 MACHINE_DRIVER_END
 
+static MACHINE_DRIVER_START( conny )
+	MDRV_IMPORT_FROM( megadrvb )
+	MDRV_CPU_MODIFY("main")
+	MDRV_CPU_PROGRAM_MAP(md_conny_map, 0)
+	MDRV_CPU_VBLANK_INT(conny_coin_check, 1)
+	MDRV_MACHINE_INIT(conny)
+MACHINE_DRIVER_END
+
+static MACHINE_DRIVER_START( conny3in1 )
+	MDRV_IMPORT_FROM( conny )
+	MDRV_CPU_MODIFY("main")
+	MDRV_CPU_PROGRAM_MAP(md_conny_3in1_map, 0)
+	MDRV_MACHINE_INIT(conny3in1)
+MACHINE_DRIVER_END
+
 
 /******************************************************************************
 	Input ports
 ******************************************************************************/
-
-INPUT_PORTS_START( aladbl )
-	PORT_START /* Joypad 1 (3 button + start) NOT READ DIRECTLY */
-	PORT_BIT( 0x01, IP_ACTIVE_LOW, IPT_JOYSTICK_UP | IPF_8WAY | IPF_PLAYER1)
-	PORT_BIT( 0x02, IP_ACTIVE_LOW, IPT_JOYSTICK_DOWN | IPF_8WAY | IPF_PLAYER1)
-	PORT_BIT( 0x04, IP_ACTIVE_LOW, IPT_JOYSTICK_LEFT | IPF_8WAY | IPF_PLAYER1)
-	PORT_BIT( 0x08, IP_ACTIVE_LOW, IPT_JOYSTICK_RIGHT | IPF_8WAY | IPF_PLAYER1)
-	PORT_BIT_NAME( 0x10, IP_ACTIVE_LOW, IPT_BUTTON3 | IPF_PLAYER1, "P1 Throw" )
-	PORT_BIT( 0x20, IP_ACTIVE_LOW, IPT_START1 )
-	PORT_BIT_NAME( 0x40, IP_ACTIVE_LOW, IPT_BUTTON1 | IPF_PLAYER1, "P1 Sword" )
-	PORT_BIT_NAME( 0x80, IP_ACTIVE_LOW, IPT_BUTTON2 | IPF_PLAYER1, "P1 Jump" )
-
-
-	PORT_START /* Joypad 2 (3 button + start) Not used */
-	PORT_BIT( 0xff, IP_ACTIVE_LOW, IPT_UNUSED )
-
-	PORT_START /* 3rd I/O port */
-
-	/* As I don't know how it is on real hardware, this is more a guess than anything */
-	PORT_START /* MCU hooked up via readinputport (3) */
-	PORT_DIPNAME( 0x07, 0x01, DEF_STR( Coinage ) )          /* code at 0x1b2a50 - unsure if there are so many settings */
-	PORT_DIPSETTING(    0x01, DEF_STR( 1C_1C ) )
-	PORT_DIPSETTING(    0x02, DEF_STR( 1C_2C ) )
-	PORT_DIPSETTING(    0x03, DEF_STR( 1C_3C ) )
-	PORT_DIPSETTING(    0x04, DEF_STR( 1C_4C ) )
-	PORT_DIPSETTING(    0x05, DEF_STR( 1C_5C ) )
-	PORT_DIPSETTING(    0x06, DEF_STR( 1C_6C ) )
-	PORT_DIPSETTING(    0x07, DEF_STR( 1C_7C ) )
-	PORT_BIT( 0x10, IP_ACTIVE_HIGH, IPT_SPECIAL )         /* to avoid it being changed and corrupting Coinage settings */
-	PORT_DIPNAME( 0x30, 0x00, DEF_STR( Difficulty ) )       /* code at 0x1b2680 */
-	PORT_DIPSETTING(    0x10, "Easy" )             /* "PRACTICE" */
-	PORT_DIPSETTING(    0x00, "Normal" )           /* "NORMAL" */
-	PORT_DIPSETTING(    0x20, "Hard" )             /* "DIFFICULT" */
-	PORT_BIT_IMPULSE(   0x100, IP_ACTIVE_HIGH, IPT_COIN1, 1 ) /* needed to avoid credits getting mad */
-INPUT_PORTS_END
 
 INPUT_PORTS_START( barek2ch )
 	PORT_START	/* IN0 player 1 controller */
@@ -686,7 +728,7 @@ INPUT_PORTS_START( sonic3mb )
 	PORT_BIT( 0xff00, IP_ACTIVE_HIGH, IPT_UNUSED )
 INPUT_PORTS_END
 
-INPUT_PORTS_START( jparkmb )
+INPUT_PORTS_START( twinktmb )
 	PORT_START /* Joypad 1 (3 button + start) NOT READ DIRECTLY */
 	PORT_BIT( 0x01, IP_ACTIVE_LOW, IPT_JOYSTICK_UP | IPF_8WAY | IPF_PLAYER1)
 	PORT_BIT( 0x02, IP_ACTIVE_LOW, IPT_JOYSTICK_DOWN | IPF_8WAY | IPF_PLAYER1)
@@ -979,6 +1021,80 @@ INPUT_PORTS_START( bk3ssrmb )
 INPUT_PORTS_END
 
 /* ports: 0, 1 pads; 2 DIP switches; 3 PIC port B (coin) */
+INPUT_PORTS_START( aladmdb )
+	PORT_START /* Joypad 1 (3 button + start) NOT READ DIRECTLY */
+	PORT_BIT( 0x01, IP_ACTIVE_LOW, IPT_JOYSTICK_UP | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT( 0x02, IP_ACTIVE_LOW, IPT_JOYSTICK_DOWN | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT( 0x04, IP_ACTIVE_LOW, IPT_JOYSTICK_LEFT | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT( 0x08, IP_ACTIVE_LOW, IPT_JOYSTICK_RIGHT | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT_NAME( 0x10, IP_ACTIVE_LOW, IPT_BUTTON3 | IPF_PLAYER1, "P1 Throw" )
+	PORT_BIT( 0x20, IP_ACTIVE_LOW, IPT_START1 )
+	PORT_BIT_NAME( 0x40, IP_ACTIVE_LOW, IPT_BUTTON1 | IPF_PLAYER1, "P1 Sword" )
+	PORT_BIT_NAME( 0x80, IP_ACTIVE_LOW, IPT_BUTTON2 | IPF_PLAYER1, "P1 Jump" )
+
+	PORT_START /* Joypad 2 (3 button + start) Not used */
+	PORT_BIT( 0xff, IP_ACTIVE_LOW, IPT_UNUSED )
+
+	PORT_START	/* DSW, read by the PIC */
+	PORT_DIPNAME( 0x0f, 0x0f, DEF_STR( Coinage ) )
+	PORT_DIPSETTING(    0x05, DEF_STR( 6C_1C ) )
+	PORT_DIPSETTING(    0x06, DEF_STR( 5C_1C ) )
+	PORT_DIPSETTING(    0x07, DEF_STR( 4C_1C ) )
+	PORT_DIPSETTING(    0x08, DEF_STR( 3C_1C ) )
+	PORT_DIPSETTING(    0x01, "8 Coins/3 Credits" )
+	PORT_DIPSETTING(    0x09, DEF_STR( 2C_1C ) )
+	PORT_DIPSETTING(    0x02, "5 Coins/3 Credits" )
+	PORT_DIPSETTING(    0x03, DEF_STR( 3C_2C ) )
+	PORT_DIPSETTING(    0x0f, DEF_STR( 1C_1C ) )
+	PORT_DIPSETTING(    0x04, DEF_STR( 2C_3C ) )
+	PORT_DIPSETTING(    0x0e, DEF_STR( 1C_2C ) )
+	PORT_DIPSETTING(    0x0d, DEF_STR( 1C_3C ) )
+	PORT_DIPSETTING(    0x0c, DEF_STR( 1C_4C ) )
+	PORT_DIPSETTING(    0x0b, DEF_STR( 1C_5C ) )
+	PORT_DIPSETTING(    0x0a, DEF_STR( 1C_6C ) )
+	PORT_DIPNAME( 0x30, 0x30, DEF_STR( Difficulty ) )       /* code at 0x1b2680 */
+	PORT_DIPSETTING(    0x10, "Easy" )             /* "PRACTICE" */
+	PORT_DIPSETTING(    0x30, "Normal" )           /* "NORMAL" */
+	PORT_DIPSETTING(    0x20, "Hard" )             /* "DIFFICULT" */
+	PORT_DIPNAME( 0x40, 0x40, DEF_STR( Unused ) )
+	PORT_DIPSETTING(    0x40, DEF_STR( Off ) )
+	PORT_DIPSETTING(    0x00, DEF_STR( On ) )
+	PORT_DIPNAME( 0x80, 0x80, DEF_STR( Unused ) )
+	PORT_DIPSETTING(    0x80, DEF_STR( Off ) )
+	PORT_DIPSETTING(    0x00, DEF_STR( On ) )
+
+	PORT_START	/* PIC port B */
+	PORT_BIT( 0x01, IP_ACTIVE_LOW, IPT_COIN1 )
+	PORT_BIT( 0x02, IP_ACTIVE_LOW, IPT_UNUSED )
+	PORT_BIT( 0x04, IP_ACTIVE_LOW, IPT_UNKNOWN )
+	PORT_BIT( 0x08, IP_ACTIVE_LOW, IPT_UNKNOWN )
+	PORT_BIT( 0xf0, IP_ACTIVE_LOW, IPT_UNUSED )
+INPUT_PORTS_END
+
+INPUT_PORTS_START( jparkmb )
+	PORT_START /* Joypad 1 (3 button + start) NOT READ DIRECTLY */
+	PORT_BIT( 0x01, IP_ACTIVE_LOW, IPT_JOYSTICK_UP | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT( 0x02, IP_ACTIVE_LOW, IPT_JOYSTICK_DOWN | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT( 0x04, IP_ACTIVE_LOW, IPT_JOYSTICK_LEFT | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT( 0x08, IP_ACTIVE_LOW, IPT_JOYSTICK_RIGHT | IPF_8WAY | IPF_PLAYER1)
+	PORT_BIT_NAME( 0x10, IP_ACTIVE_LOW, IPT_BUTTON3 | IPF_PLAYER1, "P1 Throw" )
+	PORT_BIT( 0x20, IP_ACTIVE_LOW, IPT_START1 )
+	PORT_BIT_NAME( 0x40, IP_ACTIVE_LOW, IPT_BUTTON1 | IPF_PLAYER1, "P1 Sword" )
+	PORT_BIT_NAME( 0x80, IP_ACTIVE_LOW, IPT_BUTTON2 | IPF_PLAYER1, "P1 Jump" )
+
+	PORT_START /* Joypad 2 (3 button + start) Not used */
+	PORT_BIT( 0xff, IP_ACTIVE_LOW, IPT_UNUSED )
+
+	ACBL_DIP_BANK_UNKNOWN( "SW1" )
+
+	PORT_START	/* PIC port B */
+	PORT_BIT( 0x01, IP_ACTIVE_LOW, IPT_COIN1 )
+	PORT_BIT( 0x02, IP_ACTIVE_LOW, IPT_UNUSED )
+	PORT_BIT( 0x04, IP_ACTIVE_LOW, IPT_UNKNOWN )
+	PORT_BIT( 0x08, IP_ACTIVE_LOW, IPT_UNKNOWN )
+	PORT_BIT( 0xf0, IP_ACTIVE_LOW, IPT_UNUSED )
+INPUT_PORTS_END
+
 INPUT_PORTS_START( barek2 )
 	ACBL_PAD( IPF_PLAYER1, IPT_START1, IPT_BUTTON1 | IPF_PLAYER1, IPT_BUTTON2 | IPF_PLAYER1, IPT_BUTTON3 | IPF_PLAYER1 )
 	ACBL_PAD( IPF_PLAYER2, IPT_START2, IPT_BUTTON1 | IPF_PLAYER2, IPT_BUTTON2 | IPF_PLAYER2, IPT_BUTTON3 | IPF_PLAYER2 )
@@ -1051,6 +1167,49 @@ INPUT_PORTS_START( barek3a )
 	PORT_DIPSETTING(    0x00, "Very Hard" )
 INPUT_PORTS_END
 
+INPUT_PORTS_START( conny )
+	ACBL_PAD( IPF_PLAYER1, IPT_START1, IPT_BUTTON1 | IPF_PLAYER1, IPT_BUTTON2 | IPF_PLAYER1, IPT_BUTTON3 | IPF_PLAYER1 )
+	ACBL_PAD( IPF_PLAYER2, IPT_START2, IPT_BUTTON1 | IPF_PLAYER2, IPT_BUTTON2 | IPF_PLAYER2, IPT_BUTTON3 | IPF_PLAYER2 )
+
+	PORT_START	/* COINS */
+	PORT_BIT_IMPULSE( 0x0001, IP_ACTIVE_HIGH, IPT_COIN1, 1 )
+	PORT_BIT( 0xfffe, IP_ACTIVE_HIGH, IPT_UNKNOWN )
+
+	PORT_START	/* DSW */
+	ACBL_DIP_UNKNOWN( 0x01, "DSW:1" )
+	ACBL_DIP_UNKNOWN( 0x02, "DSW:2" )
+	ACBL_DIP_UNKNOWN( 0x04, "DSW:3" )
+	ACBL_DIP_UNKNOWN( 0x08, "DSW:4" )
+	ACBL_DIP_UNKNOWN( 0x10, "DSW:5" )
+	ACBL_DIP_UNKNOWN( 0x20, "DSW:6" )
+	ACBL_DIP_UNKNOWN( 0x40, "DSW:7" )
+	ACBL_DIP_UNKNOWN( 0x80, "DSW:8" )
+	PORT_BIT( 0xff00, IP_ACTIVE_LOW, IPT_UNUSED )
+INPUT_PORTS_END
+
+INPUT_PORTS_START( sidepmbc )
+	ACBL_PAD( IPF_PLAYER1, IPT_START1, IPT_BUTTON1 | IPF_PLAYER1, IPT_BUTTON2 | IPF_PLAYER1, IPT_BUTTON3 | IPF_PLAYER1 )
+	ACBL_PAD( IPF_PLAYER2, IPT_START2, IPT_BUTTON1 | IPF_PLAYER2, IPT_BUTTON2 | IPF_PLAYER2, IPT_BUTTON3 | IPF_PLAYER2 )
+
+	PORT_START	/* COINS */
+	PORT_BIT_IMPULSE( 0x0001, IP_ACTIVE_HIGH, IPT_COIN1, 1 )
+	PORT_BIT( 0xfffe, IP_ACTIVE_HIGH, IPT_UNKNOWN )
+
+	PORT_START	/* DSW */
+	PORT_DIPNAME( 0x03, 0x03, DEF_STR( Lives ) )
+	PORT_DIPSETTING(    0x00, "2" )
+	PORT_DIPSETTING(    0x03, "3" )
+	PORT_DIPSETTING(    0x02, "3 (duplicate)" )
+	PORT_DIPSETTING(    0x01, "4" )
+	ACBL_DIP_UNKNOWN( 0x04, "DSW:3" )
+	ACBL_DIP_UNKNOWN( 0x08, "DSW:4" )
+	ACBL_DIP_UNKNOWN( 0x10, "DSW:5" )
+	ACBL_DIP_UNKNOWN( 0x20, "DSW:6" )
+	ACBL_DIP_UNKNOWN( 0x40, "DSW:7" )
+	ACBL_DIP_UNKNOWN( 0x80, "DSW:8" )
+	PORT_BIT( 0xff00, IP_ACTIVE_LOW, IPT_UNUSED )
+INPUT_PORTS_END
+
 /******************************************************************************
 	ROM definitions
 ******************************************************************************/
@@ -1061,6 +1220,9 @@ ROM_START( aladmdb )
 	ROM_LOAD16_BYTE( "m2.bin", 0x000000, 0x080000,  CRC(142a0366) SHA1(6c94aa9936cd11ccda503b52019a6721e64a32f0) )
 	ROM_LOAD16_BYTE( "m3.bin", 0x100001, 0x080000,  CRC(0feeeb19) SHA1(bd567a33077ab9997871d21736066140d50e3d70) )
 	ROM_LOAD16_BYTE( "m4.bin", 0x100000, 0x080000,  CRC(bc712661) SHA1(dfd554d000399e17b4ddc69761e572195ed4e1f0))
+
+	ROM_REGION( 0x2000, REGION_CPU3, 0 ) /* PIC16C57 */
+	ROM_LOAD( "pic16c57.bin", 0x0000, 0x2000, CRC(f35ded67) SHA1(c46f39ffe92c9d01f3b5e1380039ead488cbf41a) )
 ROM_END
 
 ROM_START( barek2ch ) /* all 27c4001 */
@@ -1104,9 +1266,9 @@ ROM_START( jparkmb ) /* same PCB as twinktmb, JPA-028 label */
 	ROM_LOAD16_BYTE( "f23.bin", 0x000001, 0x080000,  CRC(8dc66c71) SHA1(a2741ffa583a4b779b7be3e3ae628e97f792ee3d) )
 	ROM_LOAD16_BYTE( "f22.bin", 0x100000, 0x080000,  CRC(36337d06) SHA1(d537cff2c8ed58da146faf390c09252be359ccd1) )
 	ROM_LOAD16_BYTE( "f21.bin", 0x100001, 0x080000,  CRC(6ede6b6b) SHA1(cf29300d9278ea03f54cf54ea582bdd8b9bbdbbd) )
-	
-	ROM_REGION( 0x2000, REGION_CPU2, ROMREGION_ERASE00 )
-/*	ROM_LOAD( "pic16c57xtp", 0x0000, 0x2000, NO_DUMP ) */
+
+	ROM_REGION( 0x2000, REGION_CPU3, 0 ) /* PIC16C57 */
+	ROM_LOAD( "pic16c57.bin", 0x0000, 0x2000, CRC(4101ff42) SHA1(f00bb8a94bbbea8cda7d0cbcffc9721804e08dbd) )
 ROM_END
 
 ROM_START( twinktmb ) /* same PCB as sonic2mb, but in this one the PIC is populated */
@@ -1219,9 +1381,73 @@ ROM_START( barekch ) /* all 27c010 */
 	ROM_LOAD16_BYTE( "4.u4", 0x040000, 0x020000, CRC(98245384) SHA1(f4f96f369764a7d204ec414f053b25da662ff401) )
 ROM_END
 
+ROM_START( sidepmbc )
+	ROM_REGION( 0x400000, REGION_CPU1, 0 )
+	ROM_LOAD16_BYTE( "rom1.bin", 0x000000, 0x080000, CRC(dcf02dc9) SHA1(310832183aa4fcafd434d15ee80cfb07e38fa1d2) )
+	ROM_LOAD16_BYTE( "rom2.bin", 0x000001, 0x080000, CRC(b0b14bf5) SHA1(92a4f4346381ac21a0a31822df7e339d6f3207f8) )
+ROM_END
+
+ROM_START( contrambc )
+	ROM_REGION( 0x400000, REGION_CPU1, 0 )
+	ROM_LOAD16_BYTE( "rom.m3", 0x000000, 0x080000, CRC(990f824d) SHA1(95f769a9f9263479ca74fdaee12a3eae16cae432) )
+	ROM_LOAD16_BYTE( "rom.m6", 0x000001, 0x080000, CRC(ab83e795) SHA1(cd2da23ffd5e0ca954bcdfd2a9f48e16cdd587a0) )
+	ROM_LOAD16_BYTE( "rom.m2", 0x100000, 0x080000, CRC(28b9d1a9) SHA1(0a7536088e61239c5c777847e57b282289b006f2) )
+	ROM_LOAD16_BYTE( "rom.m5", 0x100001, 0x080000, CRC(1c92ebf1) SHA1(33e7aff01fa9db7900a4e1a834772e128c06b148) )
+ROM_END
+
+ROM_START( 3in1mbc )
+	ROM_REGION( 0x400000, REGION_CPU1, ROMREGION_ERASEFF )
+	ROM_LOAD16_BYTE( "rom6.bin", 0x100000, 0x080000, CRC(7e333c36) SHA1(db2dc129d96a31bc1021cc7ce9538f3b2a9306bb) )
+	ROM_LOAD16_BYTE( "rom3.bin", 0x100001, 0x080000, CRC(7e3bded6) SHA1(1073c73535e89211b3d329f1119cc95a9d522686) )
+	ROM_LOAD16_BYTE( "rom4.bin", 0x200000, 0x080000, CRC(6faf99cd) SHA1(fa8960afd5200c230cdc19801114169fbb87cdea) )
+	ROM_LOAD16_BYTE( "rom1.bin", 0x200001, 0x080000, CRC(a7d2adb9) SHA1(3b6a1c6fb26303594da166f3d5b8542da1e949cb) )
+	ROM_LOAD16_BYTE( "rom5.bin", 0x300000, 0x080000, CRC(f869f746) SHA1(0a7ac33fd844732a5384f173f422213134211d75) )
+	ROM_LOAD16_BYTE( "rom2.bin", 0x300001, 0x080000, CRC(de60da62) SHA1(62d811dda61390e8d89b52c4a77d94f209cfcc72) )
+ROM_END
+
+ROM_START( barek3mbc )
+	ROM_REGION( 0x400000, REGION_CPU1, 0 )
+	ROM_LOAD16_BYTE( "rom6.bin", 0x000000, 0x080000, CRC(a0f9cf5d) SHA1(94042fa0c49380dc5387fd6a24cfc4cbc13ff726) )
+	ROM_LOAD16_BYTE( "rom3.bin", 0x000001, 0x080000, CRC(b6becf5f) SHA1(dd9e1ba398dc37c76d4a240904360d9342a10738) )
+	ROM_LOAD16_BYTE( "rom5.bin", 0x100000, 0x080000, CRC(d4f52553) SHA1(3f6554cafef79c15362840e06269d3584f738426) )
+	ROM_LOAD16_BYTE( "rom2.bin", 0x100001, 0x080000, CRC(0c6daeae) SHA1(7479be3e1ecaa4cf0ecf55b118a5f44f9159b8a9) )
+	ROM_LOAD16_BYTE( "rom4.bin", 0x200000, 0x080000, CRC(4e91f0df) SHA1(119694402da11c882013d6ecd9c542eb1d1ec8ad) )
+	ROM_LOAD16_BYTE( "rom1.bin", 0x200001, 0x080000, CRC(ade4166b) SHA1(c0c6603fea1c09af597084bcf61035339cd6a012) )
+ROM_END
+
+ROM_START( mickeycmb )
+	ROM_REGION( 0x400000, REGION_CPU1, 0 )
+	ROM_LOAD16_BYTE( "rom6.bin", 0x000000, 0x080000, CRC(7baaf248) SHA1(3669c0961d82e6eb266f6e91211d4c9acf67493f) )
+	ROM_LOAD16_BYTE( "rom3.bin", 0x000001, 0x080000, CRC(929b37ab) SHA1(9a54224f984efa67ac58aaac013229385027085f) )
+	ROM_LOAD16_BYTE( "rom5.bin", 0x100000, 0x080000, CRC(12cea2a1) SHA1(75a7534bdeec036bcbdd221d946ba6048bf90a01) )
+	ROM_LOAD16_BYTE( "rom2.bin", 0x100001, 0x080000, CRC(98d40da0) SHA1(b95036fd25d782b9f742ef4b7b3a4b99bc656b43) )
+	ROM_LOAD16_BYTE( "rom4.bin", 0x200000, 0x080000, CRC(4e674e04) SHA1(7c46b849f76ffd8fff9d781515f1a88bf12abe2f) )
+	ROM_LOAD16_BYTE( "rom1.bin", 0x200001, 0x080000, CRC(444c1236) SHA1(3693f321382a1d4349f1bdfc479a78c4e540f747) )
+ROM_END
+
 /******************************************************************************
 	Driver inits and protection
 ******************************************************************************/
+
+static void acbl_pic_init(void)
+{
+#ifdef MSB_FIRST
+	/* the PIC core fetches its 12 bit opcodes as native 16 bit words, but
+	   its 8 bit data bus leaves the ROM region in the file's (little
+	   endian) byte order */
+	UINT8 *pic = memory_region(REGION_CPU3);
+	int i;
+
+	for (i = 0; i < memory_region_length(REGION_CPU3); i += 2)
+	{
+		UINT8 t = pic[i];
+		pic[i] = pic[i + 1];
+		pic[i + 1] = t;
+	}
+#endif
+
+	acbl_config(0x20, 0, -1, 0);
+}
 
 static WRITE16_HANDLER( aladbl_w )
 {
@@ -1235,31 +1461,9 @@ static WRITE16_HANDLER( aladbl_w )
 	log_cb(RETRO_LOG_DEBUG, LOGPRE "aladbl_w : %06x - data = %04x\n",activecpu_get_pc(),data);
 }
 
-static READ16_HANDLER( aladbl_r )
-{
-	if (activecpu_get_pc()==0x1b2a56)
-	{
-		static UINT16 mcu_port;
-
-		mcu_port = readinputport(3);
-
-		if(mcu_port & 0x100)
-			return ((mcu_port & 0x0f) | 0x100); /* coin inserted, calculate the number of coins */
-		else
-			return (0x100); /* MCU status, needed if you fall into a pitfall */
-	}
-	if (activecpu_get_pc()==0x1b2a72) return 0x0000;
-	if (activecpu_get_pc()==0x1b2d24) return (readinputport(3) & 0x00f0) | 0x1200;    /* difficulty */
-	if (activecpu_get_pc()==0x1b2d4e) return 0x0000;
-
-	log_cb(RETRO_LOG_DEBUG, LOGPRE "aladbl_r : %06x\n",activecpu_get_pc());
-
-	return 0x0000;
-}
-
 #define ENERGY_CONSOLE_MODE 1
 
-static DRIVER_INIT( aladbl )
+static DRIVER_INIT( aladmdb )
 {
 /*
 Game does a check @ 1afc00 with work ram fff57c that makes it play like it was intended
@@ -1270,11 +1474,7 @@ Game does a check @ 1afc00 with work ram fff57c that makes it play like it was i
 	rom[0x1afc08/2] = 0x6600;
 	#endif
 
-	/* 220000 = writes to mcu? 330000 = reads? */
-	memory_install_write16_handler(0, ADDRESS_SPACE_PROGRAM, 0x220000, 0x220001, 0, 0, aladbl_w);
-	memory_install_read16_handler(0, ADDRESS_SPACE_PROGRAM, 0x330000, 0x330001, 0, 0, aladbl_r);
-
-	acbl_config(0x20, 0, -1, 0);
+	acbl_pic_init();
 }
 
 static DRIVER_INIT( barek2ch )
@@ -1379,27 +1579,6 @@ static DRIVER_INIT( sonic3mb )
 	acbl_config(0x20, 0, -1, 0);
 }
 
-static READ16_HANDLER( jparkmb_r )
-{
-	if (activecpu_get_pc()==0x1e327a)
-		return (readinputport(4)) ? 0x88 : 0; /* coin hack - should be using PIC instead */
-	if (activecpu_get_pc()==0x1e3254) return 0x0000; /* what's this? dips? */
-	/* logerror("jparkmb_r : %06x\n",m_maincpu->pc()); */
-	return 0x0000;
-}
-
-static DRIVER_INIT( jparkmb )
-{
-   /* 100000 = writes to unpopulated MCU? */
-	memory_install_write16_handler(0, ADDRESS_SPACE_PROGRAM, 0x100000, 0x100001, 0, 0, aladbl_w);
-    memory_install_read16_handler(0, ADDRESS_SPACE_PROGRAM, 0x300000, 0x300001, 0, 0, jparkmb_r);
-
-	memory_set_bankptr(3, memory_region(REGION_CPU1) );
-	memory_set_bankptr(4, &genesis_68k_ram[0]);
-
-	acbl_config(0x20, 0, -1, 0);
-}
-
 static READ16_HANDLER( twinktmb_r )
 {
 	if (activecpu_get_pc()==0x02f81e)
@@ -1478,13 +1657,11 @@ static DRIVER_INIT( mk3mdb )
 
 	acbl_install_dsw();
 	acbl_config(0xa0, 1, 2, 6);
-	acbl_iack = 1;
 }
 
 static DRIVER_INIT( ssf2mdb )
 {
 	acbl_config(0x20, 1, 2, 6);
-	acbl_iack = 1;
 }
 
 static DRIVER_INIT( srmdb )
@@ -1509,7 +1686,6 @@ static DRIVER_INIT( srmdb )
 
 	acbl_install_dsw();
 	acbl_config(0xa0, 0, 2, 0);
-	acbl_iack = 1;
 }
 
 static DRIVER_INIT( barekch )
@@ -1522,7 +1698,6 @@ static DRIVER_INIT( barekch )
 
 	acbl_install_dsw();
 	acbl_config(0x20, 1, 2, 6);
-	acbl_iack = 1;
 }
 
 static DRIVER_INIT( bk3ssrmb )
@@ -1544,7 +1719,6 @@ static DRIVER_INIT( bk3ssrmb )
 
 	acbl_install_dsw();
 	acbl_config(0x20, 1, 2, 6);
-	acbl_iack = 1;
 }
 
 static DRIVER_INIT( srssf2mb )
@@ -1566,7 +1740,6 @@ static DRIVER_INIT( srssf2mb )
 
 	acbl_install_dsw();
 	acbl_config(0x20, 1, 2, 6);
-	acbl_iack = 1;
 }
 
 /* the coins of biohzdmb at 0x770078 */
@@ -1595,28 +1768,16 @@ static DRIVER_INIT( biohzdmb )
 	acbl_install_dsw();
 	memory_install_read16_handler(0, ADDRESS_SPACE_PROGRAM, 0x770078, 0x770079, 0, 0, biohzdmb_coins_r);
 	acbl_config(0x20, 0, -1, 0);
-	acbl_iack = 1;
 }
 
 static DRIVER_INIT( barek2mb )
 {
-#ifdef MSB_FIRST
-	/* the PIC core fetches its 12 bit opcodes as native 16 bit words, but
-	   its 8 bit data bus leaves the ROM region in the file's (little
-	   endian) byte order */
-	UINT8 *pic = memory_region(REGION_CPU3);
-	int i;
+	acbl_pic_init();
+}
 
-	for (i = 0; i < 0x1000; i += 2)
-	{
-		UINT8 t = pic[i];
-		pic[i] = pic[i + 1];
-		pic[i + 1] = t;
-	}
-#endif
-
-	acbl_config(0x20, 0, -1, 0);
-	acbl_iack = 1;
+static DRIVER_INIT( jparkmb )
+{
+	acbl_pic_init();
 }
 
 /* missing PIC dump, simulated as in MAME */
@@ -1640,21 +1801,41 @@ static DRIVER_INIT( barek3a )
 	memory_install_read16_handler(0, ADDRESS_SPACE_PROGRAM, 0x300000, 0x300001, 0, 0, barek3mba_r);
 
 	acbl_config(0x20, 0, -1, 0);
-	acbl_iack = 1;
 }
 
 /******************************************************************************
 	Game drivers
 ******************************************************************************/
 
+static void conny_config(offs_t prot_addr, UINT16 prot_value)
+{
+	conny_prot = prot_value;
+	memory_install_read16_handler(0, ADDRESS_SPACE_PROGRAM, prot_addr, prot_addr + 1, 0, 0, conny_prot_r);
+	conny_nmi_timer = timer_alloc(conny_nmi_off);
+	state_save_register_UINT8("conny", 0, "coin", &conny_coin, 1);
+	state_save_register_func_postload(conny_postload);
+	acbl_config(0x20, 0, -1, 0);
+}
+
+static DRIVER_INIT( contrambc ) { conny_config(0x860000, 0x40); }
+static DRIVER_INIT( sidepmbc )  { conny_config(0x8a0000, 0x80); }
+static DRIVER_INIT( barek3mbc ) { conny_config(0x820000, 0x40); }
+static DRIVER_INIT( mickeycmb ) { conny_config(0x8c0000, 0x80); }
+
+static DRIVER_INIT( 3in1mbc )
+{
+	memory_configure_bank(5, 0, 4, memory_region(REGION_CPU1), 0x100000);
+	conny_config(0x880000, 0x80);
+}
+
 /* with PIC protection */
-GAME ( 1993, aladmdb,   0,        megadrvb,    aladbl,   aladbl,   ROT0, "bootleg / Sega",   "Aladdin (bootleg of Mega Drive version)" )
+GAME ( 1993, aladmdb,   0,        md_boot_mcu, aladmdb,  aladmdb,  ROT0, "bootleg / Sega",   "Aladdin (bootleg of Mega Drive version)" )
 GAME ( 1993, sonic2mb,  0,        md_bootleg,  sonic2mb, sonic2mb, ROT0, "bootleg / Sega",   "Sonic The Hedgehog 2 (bootleg of Mega Drive version)" )
 GAMEX( 1993, sonic3mb,  0,        md_bootleg,  sonic3mb, sonic3mb, ROT0, "bootleg / Sega",   "Sonic The Hedgehog 3 (bootleg of Mega Drive version)", GAME_IMPERFECT_GRAPHICS )
 GAME ( 1994, barek2mb,  0,        md_boot_mcu, barek2,   barek2mb, ROT0, "bootleg / Sega",   "Bare Knuckle II (bootleg of Mega Drive version)" )
 GAMEX( 1994, barek3mba, barek3mb, megadrvb,    barek3a,  barek3a,  ROT0, "bootleg / Sega",   "Bare Knuckle III (bootleg of Mega Drive version)", GAME_NOT_WORKING )
-GAME ( 1993, twinktmb,  0,        md_bootleg,  jparkmb,  twinktmb, ROT0, "bootleg / Sega",   "Twinkle Tale (bootleg of Mega Drive version)" )
-GAME ( 1993, jparkmb,   0,        md_bootleg,  jparkmb,  jparkmb,  ROT0, "bootleg / Sega",   "Jurassic Park (bootleg of Mega Drive version)" )
+GAME ( 1993, twinktmb,  0,        md_bootleg,  twinktmb, twinktmb, ROT0, "bootleg / Sega",   "Twinkle Tale (bootleg of Mega Drive version)" )
+GAME ( 1993, jparkmb,   0,        md_boot_mcu, jparkmb,  jparkmb,  ROT0, "bootleg / Sega",   "Jurassic Park (bootleg of Mega Drive version)" )
 
 /* with scrambled ROMs */
 GAME ( 1994, barekch,   0,        megadrvb_6b, barekch,  barekch,  ROT0, "bootleg",          "Bare Knuckle (scrambled bootleg of Mega Drive version)" )
@@ -1666,3 +1847,8 @@ GAME ( 1994, ssf2mdb,   0,        ssf2mdb,     ssf2mdb,  ssf2mdb,  ROT0, "bootle
 GAME ( 1993, srmdb,     0,        megadrvb,    srmdb,    srmdb,    ROT0, "bootleg / Konami", "Sunset Riders (scrambled bootleg of Mega Drive version)" )
 GAME ( 1994, barek3mb,  0,        megadrvb,    barek3,   barek3,   ROT0, "bootleg / Sega",   "Bare Knuckle III (scrambled bootleg of Mega Drive version)" )
 GAME ( 1994, barek2ch,  0,        md_bootleg,  barek2ch, barek2ch, ROT0, "bootleg",          "Bare Knuckle II (scrambled bootleg of Mega Drive version)" )
+GAME ( 1995, contrambc, 0,        conny,       conny,    contrambc, ROT0, "bootleg (Conny / Chuangyi)", "Contra (Conny bootleg of Mega Drive version)" )
+GAME ( 1995, sidepmbc,  0,        conny,       sidepmbc, sidepmbc, ROT0, "bootleg (Conny)",  "Side Pocket (Conny bootleg of Mega Drive version)" )
+GAME ( 1995, 3in1mbc,   0,        conny3in1,   conny,    3in1mbc,  ROT0, "bootleg (Conny)",  "Gunstar Heroes / Snake Rattle n' Roll / Joe & Mac (Conny bootleg of Mega Drive versions)" )
+GAME ( 1995, barek3mbc, 0,        conny,       conny,    barek3mbc, ROT0, "bootleg (Conny)", "Bare Knuckle III (Conny bootleg of Mega Drive version)" )
+GAME ( 1996, mickeycmb, 0,        conny,       conny,    mickeycmb, ROT0, "bootleg (Conny)", "The Great Hongyun Shu 1996 (Conny bootleg of Mega Drive version)" )

@@ -391,6 +391,8 @@ The list of direct contributors to the MAME 2003-Plus github repository can be f
 * Zero Team 2000
 * Zintrick
 * Zupapa
+* Sega Mega-Tech games from current MAME (20 games): Out Run `mt_orun`, Alien Syndrome `mt_asyn`, Fantasy Zone `mt_fz`, Great Football `mt_gfoot` (SMS based), Super Hang-On `mt_shang`, Forgotten Worlds `mt_fwrld`, Super Real Basketball `mt_srbb`, Columns `mt_cols`, Crack Down `mt_crack`, Shadow Dancer `mt_shado`, Arrow Flash `mt_arrow`, Alien Storm `mt_astrm`, Wrestle War `mt_wwar`, Streets of Rage `mt_srage`, Spider-Man vs The Kingpin `mt_spman`, California Games `mt_calga`, Joe Montana II: Sports Talk Football `mt_stf`, Mario Lemieux Hockey `mt_mlh`, Turbo Outrun `mt_tout`, Sonic The Hedgehog 2 `mt_soni2`
+* Conny bootlegs of Mega Drive games from current MAME: Contra `contrambc`, Side Pocket `sidepmbc`, Gunstar Heroes / Snake Rattle n' Roll / Joe & Mac `3in1mbc`, Bare Knuckle III `barek3mbc`, The Great Hongyun Shu 1996 `mickeycmb`
 
 ## New Clones
 
@@ -506,6 +508,8 @@ The list of direct contributors to the MAME 2003-Plus github repository can be f
 * X-men (6 Players ver UCB)
 * X2222 (5-level prototype)
 * Yosaku To Donbei (set 2)
+* Midway Y-Unit, T-Unit, W-Unit and X-Unit games from current MAME (53 clones): High Impact Football `hiimpact` `hiimpact1` `hiimpact2` `hiimpact4` `hiimpactp`, Mortal Kombat `mkprot4` `mkprot8` `mkyturbo` `mkyturboe` `mknifty` `mknifty666` `mkrep` `mktturbo`, Mortal Kombat II `mk2r11` `mk2r20` `mk2r30` `mk2r31e`, Mortal Kombat 3 `mk3p40`, Ultimate Mortal Kombat 3 `umk3r10`, Narc `narc1` `narc2` `narc4` `narc6`, NBA Hangtime `nbahangt` `nbahangtl12` `nbahangtm11` `nbahangtm12` `nbahangtm13`, NBA Maximum Hangtime `nbamhtm10` `nbamhtp`, NBA Jam `nbajamp1` `nbajamp2` `nbajamr1`, NBA Jam TE `nbajamte2` `nbajamte3a` `nbajamte4` `nbajamten` `nbajamtep2`, Open Ice `openicea`, Revolution X `revx` `revxp5`, Super High Impact `shimpact` `shimpactp4` `shimpactp6`, Smash T.V. `smashtv3`, Terminator 2 `term2` `term2lg1` `term2pa2`, Total Carnage `totcarnp2`, Trog `trog` `trog3a` `trogpa5`, WWF Wrestlemania `wwfmaniab` `wwfmaniac` `wwfmaniap`
+* Sonic The Hedgehog (Mega-Tech, set 2) - Romset `mt_sonia`
 
 
 ## New Hacks
@@ -801,6 +805,7 @@ The list of direct contributors to the MAME 2003-Plus github repository can be f
 * Libble Rabble
 * Lunar Rescue - (Added lrescue.zip sample support)
 * Mappy
+* Midway DCS sound games (Mortal Kombat II, Mortal Kombat 3, Ultimate Mortal Kombat 3, WWF WrestleMania, NBA Hangtime, Open Ice, Revolution X...): the DAC buffer is played at its exact rate, the sound no longer falls behind the picture over time (about 18 ms after 20 minutes before, growing until it glitched) [grant2258, claude]
 * Mortal Kombat - Added OST soundtrack (via KMFDManic)
 * Motos
 * NATO Defense
@@ -1407,3 +1412,9 @@ could crash on the score calc between levels is sorted [amadvance, arcadez]
 * Added Support for Coreland / Sega's 119 to the galaxian driver [arcadez, vanni and claude]
 * Hooked up the proper M68705 MCU for the Arkanoid sets [arcadez, grant2258]
 * Ported the IGS PGM2 driver from current MAME: ARM946E-S (ARMv5TE) in the ARM7 core for the IGS036, the YMZ774 in the YMZ770 sound core, the IGS036 program decryption, the KOV3 program module and the IC cards [MAMEDev, vanni and claude]
+* New screen timing next to the legacy one, with the screen_device API of current MAME (MDRV_SCREEN_RAW_PARAMS, screen_vpos, screen_hpos, screen_time_until_pos, screen_configure...); a driver uses one or the other, mixing them stops with an error. The Midway TMS34010/34020 boards use it with the raw screen parameters of current MAME: Y-Unit, T-Unit, W-Unit and X-Unit run at 54.71 Hz instead of 53.20 Hz, Narc (Z-Unit) at 54.82 Hz instead of 57 Hz, and each game sets its visible area from its own video registers as on the real board (Smash T.V. now shows the full 410x256 screen) [MAMEDev, grant2258, claude]
+* Midway Y-Unit, T-Unit, W-Unit and X-Unit romsets updated to current MAME: ROM names as in current MAME; renamed sets `trog`->`trog4`, `trogp`->`trogpa4`, `hiimpact`->`hiimpact3`, `shimpact`->`shimpactl1`, `shimpacp`->`shimpactp5`, `term2`->`term2la3`, `totcarnp`->`totcarnp1`, `mk2r32`->`mk2r32e`, `nbajamt1`->`nbajamte1`, `nbajamt2`->`nbajamte2a`, `nbajamt3`->`nbajamte3`, `nbahangt`->`nbahangtl11`, `nbamht1`->`nbamhtl10`, `revx`->`revx1` (the old names are now the newest revisions, their .nv files belong to the renamed sets); `umk3` is a parent set; Mortal Kombat 3 rev 1.0/2.0/2.1 use their own sound ROM u2 instead of the UMK3 one, Revolution X has the right sound ROM u2 [MAMEDev, grant2258, claude]
+* NVRAM bootstraps removed from the core (src/bootstrap.c, 6.9 MB of source): each of the 102 games loads its default NVRAM from an optional file in its romset instead, as MAME does (`ROM_LOAD_OPTIONAL` in an NVRAM region, used only when the game has no .nv file yet; an existing .nv always wins; the "NVRAM Bootstraps" core option is gone); 7 of them are the files already in the MAME 0.289 sets (avengrgs, bubblem, gaiapols, mmaulers, rabbit, rungun, rungunu), the others are the old bootstrap data as `<name>_default.nv`; all of them are in `metadata/mame2003-plus_default_nvram.zip`, a folder per set, to put into the romsets; without the file the game starts with empty NVRAM, as in MAME [grant2258, claude]
+* Sega Mega Drive VDP (315-5313) of current MAME for the Mega Drive based boards (Mega-Tech, Mega Play, the Mega Drive bootlegs, Y-BOX, Sun Mixing): `vidhrdw/315_5313.c`, ported from `315_5313.cpp`, with its own scanline timer, the V-INT, H-INT and Z80 interrupts on the lines and cycles of current MAME, the HV counter, the shadow / highlight palette and interlace; the boards use the new screen timing at 59.92 Hz with the raw screen of current MAME, and the 68000 / Z80 bus, reset and bank logic is the one of current MAME. System C/C2 keeps `vidhrdw/segavdp.c`; Michael Jackson's Moonwalker (Mega-Tech) now works (it stayed on a corrupted SEGA logo) [MAMEDev, grant2258, claude]
+* Sega Mega Play: the BIOS VDP lines are placed on the screen as in current MAME (taken from its screen layout instead of a tuned offset), and the reset of the game by the BIOS also releases the port C lines of the game; the BIOS/game handshake no longer depends on where in the frame the game comes out of reset (Sonic The Hedgehog and Golden Axe II, original revision, stayed on a black screen) [grant2258, claude]
+* Sega Mega Drive based boards: romsets synced with current MAME; the Mega-Tech BIOS has the four versions of current MAME (Ver 1 is the default), the Mega Play sets have the names of current MAME, the Aladdin and Jurassic Park bootlegs run their PIC16C57 from the dumps of current MAME instead of a simulation (`aladmdb` and `jparkmb` now need `pic16c57.bin`), Songjiangyanyi Final is from 200?; the PLD dumps of the Mega Play BIOS are left out, as they are not used [MAMEDev, grant2258, claude]

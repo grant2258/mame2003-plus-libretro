@@ -2,25 +2,19 @@
 
 	Sega Mega Drive (Genesis) based boards
 
-	Shared by System C/C2, Mega-Tech, Mega Play, the Mega Drive bootlegs,
-	Genie / Y-BOX and Sun Mixing.
+	Shared by Mega-Tech, Mega Play, the Mega Drive bootlegs, Genie / Y-BOX
+	and Sun Mixing.
 
 **************************************************************************/
 
 #ifndef MEGADRIV_H
 #define MEGADRIV_H
 
-#include "vidhrdw/segavdp.h"
+#include "vidhrdw/315_5313.h"
+
+#define MD_MASTER_CLOCK		53693175
 
 /*----------- defined in machine/megadriv.c -----------*/
-
-/* the 68000 interrupts from the VDP (and the YM3438 on System C/C2) */
-INTERRUPT_GEN( genesis_vblank_interrupt );
-void megadriv_ym3438_irq(int state);
-void megadriv_vdp_irq_update(void);
-void megadriv_irq_init(const UINT8 *hint_mask);
-void megadriv_irq_state_register(void);
-void genesis_enable_iack(void);
 
 extern data16_t *genesis_68k_ram;
 extern unsigned char *genesis_z80_ram;
@@ -30,6 +24,13 @@ MACHINE_DRIVER_EXTERN( genesis_base );
 MACHINE_DRIVER_EXTERN( genesis );		/* genesis_base and the PSG */
 MACHINE_INIT( genesis );
 
+int megadriv_vdp_start(int pen_base, int set_visible_area);
+VIDEO_START( megadriv );
+VIDEO_EOF( megadriv );
+VIDEO_UPDATE( megadriv );
+
+int genesis_68k_has_z80_bus(void);
+void megadriv_set_nmi(int state);
 READ16_HANDLER( genesis_68k_to_z80_r );
 WRITE16_HANDLER( genesis_68k_to_z80_w );
 READ16_HANDLER( genesis_68000_io_r );
@@ -41,6 +42,7 @@ WRITE16_HANDLER( sn76489_w );
 READ8_HANDLER( genesis_z80_r );
 WRITE8_HANDLER( genesis_z80_w );
 READ8_HANDLER( genesis_z80_bank_r );
+WRITE8_HANDLER( genesis_z80_bank_w );
 
 extern struct YM2612interface gen_ym3438_intf;
 
@@ -50,15 +52,6 @@ extern struct YM2612interface gen_ym3438_intf;
 READ8_HANDLER( megatech_bios_port_be_bf_r );
 WRITE8_HANDLER( megatech_bios_port_be_bf_w );
 extern struct SN76496interface megatech_sn76489_intf;
-
-/*----------- defined in vidhrdw/segac2_vidhrdw.c -----------*/
-
-VIDEO_START( megadriv );
-VIDEO_START( megatech );
-VIDEO_START( megaplay );
-VIDEO_EOF( segac2 );
-VIDEO_UPDATE( segac2 );
-VIDEO_UPDATE( megaplay );
 
 /* the two Mega Drive pads */
 #define GENESIS_PORTS \

@@ -50,8 +50,8 @@ static ADDRESS_MAP_START( topshoot_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(genesis_68000_io_r, genesis_68000_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xe00000, 0xe1ffff) AM_READ(MRA16_BANK3)
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK4, MWA16_BANK4)
@@ -71,8 +71,8 @@ static ADDRESS_MAP_START( sbubsm_map, ADDRESS_SPACE_PROGRAM, 16 )
 	AM_RANGE(0xa10000, 0xa1001f) AM_READWRITE(genesis_68000_io_r, genesis_68000_io_w) AM_BASE(&genesis_io_ram)	/* Genesis Input */
 	AM_RANGE(0xa11000, 0xa11203) AM_READWRITE(genesis_ctrl_r, genesis_ctrl_w)
 	AM_RANGE(0xa00000, 0xa0ffff) AM_READWRITE(genesis_68k_to_z80_r, genesis_68k_to_z80_w)
-	AM_RANGE(0xc00000, 0xc0001f) AM_READ(segavdp_r)					/* VDP Access */
-	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(segavdp_w)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0001f) AM_READ(sega315_5313_r)					/* VDP Access */
+	AM_RANGE(0xc00000, 0xc0000f) AM_WRITE(sega315_5313_w)					/* VDP Access */
 	AM_RANGE(0xc00010, 0xc00017) AM_WRITE(sn76489_w)					/* SN76489 Access */
 	AM_RANGE(0xe00000, 0xe1ffff) AM_READ(MRA16_BANK3)
 	AM_RANGE(0xfe0000, 0xfeffff) AM_READWRITE(MRA16_BANK4, MWA16_BANK4)
@@ -152,16 +152,12 @@ static MACHINE_DRIVER_START( topshoot )
 	MDRV_IMPORT_FROM( genesis )
 	MDRV_CPU_MODIFY("main")
 	MDRV_CPU_PROGRAM_MAP(topshoot_map, 0)
-
-	MDRV_VISIBLE_AREA(0, 319, 0, 223)
 MACHINE_DRIVER_END
 
 static MACHINE_DRIVER_START( sbubsm )
 	MDRV_IMPORT_FROM( genesis )
 	MDRV_CPU_MODIFY("main")
 	MDRV_CPU_PROGRAM_MAP(sbubsm_map, 0)
-
-	MDRV_VISIBLE_AREA(0, 319, 0, 223)
 MACHINE_DRIVER_END
 
 
