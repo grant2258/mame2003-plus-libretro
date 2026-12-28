@@ -10,6 +10,8 @@ import sys
 
 NEW_SECTIONS = ('New games', 'New Clones', 'New Hacks')
 FIXED_SECTION = 'Games fixed and now working'
+MISC_SECTION = 'Misc Changes'
+NOT_A_DRIVER = 0x4000
 SOUND_SECTIONS = ('Games now with sound', 'Games now with improved sound',
                   'Games now with sound sample support', 'Games supporting new and improved samples')
 MATURE = ' * Mature *'
@@ -113,10 +115,15 @@ def load_sets(root, cc):
         if name not in found:
             raise SystemExit('src/driver.c lists %s, but no driver file defines it' % name)
         fields = found[name]
+        if flags_value(fields[11]) & NOT_A_DRIVER:
+            continue    # a BIOS root, not a game: no changelog line
         parent = re.sub(r'^&driver_', '', fields[1])
+        # a parent counts only if it is a game the core builds: a BIOS root (NOT_A_DRIVER) is no parent
+        if parent not in built or parent not in found or flags_value(found[parent][11]) & NOT_A_DRIVER:
+            parent = ''
         sets[name] = {
             'desc': c_string(fields[4]),
-            'parent': parent if parent in built else '',
+            'parent': parent,
             'company': c_string(fields[6]),
             'working': not flags_value(fields[11]) & 0x0008,
         }
@@ -169,6 +176,7 @@ def check(changelog, sets, held):
     by_desc = collections.defaultdict(list)
     for name, entry in sets.items():
         by_desc[entry['desc']].append(name)
+    misc = []
     new_lines = collections.defaultdict(list)
     fixed_lines = collections.defaultdict(list)
     sections = collections.defaultdict(list)
@@ -182,6 +190,8 @@ def check(changelog, sets, held):
         if not line.startswith('* ') or section is None:
             continue
         sections[section].append(line)
+        if section == MISC_SECTION:
+            misc.append(line)
         if section in NEW_SECTIONS:
             desc = line[2:]
             if desc.endswith(MATURE):
@@ -233,7 +243,16 @@ def check(changelog, sets, held):
             errors.append('%s: %s "%s" did not work in 0.78 and has no line in %s' % (changelog, name, sets[name]['desc'], FIXED_SECTION))
         if len(new_lines[name]) + len(fixed_lines[name]) > 1:
             errors.append('%s: %s is on more than one line (%s)' % (changelog, name, ', '.join(map(str, new_lines[name] + fixed_lines[name]))))
+    renames = 0
+    for name, (old, status) in sorted(held.items(), key=lambda item: item[1][0]):
+        if status != 'good' or old == name:
+            continue
+        renames += 1
+        pair = (re.compile(r'`%s`' % re.escape(old)), re.compile(r'`%s`' % re.escape(name)))
+        if not any(pair[0].search(line) and pair[1].search(line) for line in misc):
+            errors.append('%s: the 0.78 set %s is now %s: %s needs a line with `%s` and `%s`' % (changelog, old, name, MISC_SECTION, old, name))
     counts = collections.Counter(era.values())
+    counts['renamed 0.78 sets that worked'] = renames
     counts['lines in ' + ', '.join(NEW_SECTIONS)] = sum(len(sections[s]) for s in NEW_SECTIONS)
     counts['lines in ' + FIXED_SECTION] = len(sections[FIXED_SECTION])
     return errors, counts
@@ -252,7 +271,7 @@ def main():
     more, counts = check(args.changelog, sets, held)
     errors += more
     print('sets in the core: %d, sets in MAME 0.78: %d' % (len(sets), count))
-    for key in ('not working', 'worked', 'broken', 'preliminary', 'new'):
+    for key in ('not working', 'worked', 'broken', 'preliminary', 'new', 'renamed 0.78 sets that worked'):
         print('  %-12s %d' % (key, counts[key]))
     for key in sorted(k for k in counts if k.startswith('lines in ')):
         print('%s: %d' % (key, counts[key]))
